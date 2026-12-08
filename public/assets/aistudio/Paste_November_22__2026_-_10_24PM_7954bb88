@@ -1,0 +1,1645 @@
+# BUILD A COMPLETE COMMUNITY PROJECT FINANCIAL MANAGEMENT SYSTEM
+
+## 1. YOUR ROLE AND OBJECTIVE
+
+Act as a senior full-stack software architect, React developer, backend engineer, database architect, UI/UX designer, financial systems engineer, and security engineer.
+
+Build a complete, production-oriented web application named **Community Finance Manager**.
+
+This application will be used by a community organization in Sri Lanka to manage income, expenses, cash donations, item donations, budgets, financial accounts, and detailed financial reporting across multiple community projects.
+
+This must be a real, persistent, secure, multi-user web application, not merely a frontend demonstration.
+
+**Important development rules:**
+
+- Build a functional frontend, backend, database, authentication system, and authorization layer.
+- Use actual database persistence for all financial and organizational records.
+- Do not use localStorage as the primary database.
+- Do not use mock transactions or hardcoded dashboard figures in production.
+- Every dashboard number and report must be calculated from authorized, persisted records.
+- All financial operations must be safe, accurate, and auditable.
+- Implement responsive UI and complete multilingual support.
+- Do not skip functionality by creating placeholder buttons or nonfunctional screens.
+- Do not claim that a feature works unless it has been implemented and tested.
+- If external Google Cloud setup is required, clearly identify it and supply the configuration instructions.
+
+The system is a **lightweight project cashbook and donation management application**, not a complete general ledger or enterprise ERP.
+
+---
+
+## 2. TECHNICAL ARCHITECTURE
+
+Use Google AI Studio's supported full-stack development capabilities.
+
+Preferred stack:
+
+**Frontend**
+- React with TypeScript
+- Vite or another compatible modern build system
+- Tailwind CSS
+- shadcn/ui or a comparable accessible component library
+- React Router for navigation
+- TanStack Query for server-state management
+- React Hook Form and Zod for forms and validation
+- Recharts or an equivalent charting library
+- i18next or an equivalent localization solution
+
+**Backend**
+- Node.js with TypeScript
+- Express or another well-supported Node.js API framework
+- REST APIs with a clean service-layer architecture
+- Server-side business rules and permission validation
+- Proper error handling, structured logging, and request validation
+
+**Database**
+- Cloud SQL for PostgreSQL
+- Use a suitable ORM such as Drizzle or Prisma
+- Relational database schema with migrations
+- Foreign keys, constraints, indexes, and transactional consistency
+- Use PostgreSQL NUMERIC or another exact decimal representation for financial values
+- Never calculate financial amounts using unsafe floating-point arithmetic
+
+**Authentication**
+- Firebase Authentication
+- Email/password authentication
+- Google sign-in
+- Server-side validation of Firebase ID tokens
+- Application-controlled roles and project assignments
+
+**File storage**
+- Private Google Cloud Storage or Firebase Storage
+- Persistent receipt images and PDF attachments
+- Secure upload and download permissions
+
+**Deployment**
+- Google Cloud Run
+- Environment-based configuration
+- Managed PostgreSQL and persistent object storage
+- Production deployment instructions
+
+Prefer PostgreSQL for financial consistency. Do not silently switch to an unrelated storage architecture. If Cloud SQL is unavailable in the current AI Studio environment, explain the limitation and provide a compatible migration or deployment path.
+
+Do not add generative AI or Gemini API features to the application unless they are specifically needed. This is primarily a financial recordkeeping system.
+
+---
+
+## 3. ORGANIZATION AND PROJECT MANAGEMENT
+
+The system initially supports one community organization with multiple projects.
+
+Only a Super Admin can create, update, complete, archive, or reactivate projects.
+
+Each project must have:
+
+- Unique project ID
+- Project name
+- Project code
+- Description
+- Optional location
+- Start date
+- Optional end date
+- Project status
+- Overall planned budget in LKR
+- Created and updated timestamps
+- Created by
+- Assigned admins
+- Assigned users
+
+Project statuses:
+
+1. Active
+2. Completed
+3. Archived
+
+Active projects allow financial transactions.
+
+Completed and archived projects remain available for reporting and historical viewing, but new transactions and modifications must be restricted.
+
+Only the Super Admin can reactivate a completed or archived project.
+
+Do not permanently delete projects containing financial records.
+
+Support searching, filtering, and sorting projects.
+
+Provide a project detail screen with overview, accounts, transactions, donations, budgets, reports, and assigned team members.
+
+---
+
+## 4. ROLE-BASED ACCESS CONTROL
+
+Implement strict server-side Role-Based Access Control (RBAC).
+
+There are exactly three system roles.
+
+### ROLE 1: USER
+
+A regular User can:
+
+- Log in securely.
+- See only projects explicitly assigned to them.
+- Belong to multiple projects.
+- Create income records for assigned projects.
+- Create expense records for assigned projects.
+- Create cash donation records.
+- Create item donation records.
+- Upload optional receipts.
+- View only transactions they personally created.
+- Edit transactions they personally created, when the project is active.
+- Void their own transactions with a required reason.
+- View their own transaction history.
+- Filter and search their own transactions.
+- See personal activity summaries.
+- Manage their profile and preferred language.
+
+A User must not:
+
+- View other users' transactions.
+- View full project income, expense, or account balances.
+- Access project-wide financial reports.
+- View private donor details associated with other users' records.
+- Manage accounts or project settings.
+- Manage users or roles.
+- Transfer funds between financial accounts.
+- Access unassigned projects.
+
+### ROLE 2: ADMIN
+
+An Admin can:
+
+- Access only explicitly assigned projects.
+- Belong to multiple projects.
+- View all transactions in assigned projects.
+- Create and edit income, expense, and donation records in assigned projects.
+- Void transactions with a required reason.
+- View project income and expenses.
+- View available financial account balances.
+- View cash and item donation records.
+- View donors associated with assigned projects.
+- Manage relevant donor records in assigned projects.
+- Transfer money between accounts belonging to the same assigned project.
+- View budgets and financial summaries.
+- Generate detailed project reports.
+- Export authorized reports to PDF and Excel.
+- View relevant transaction audit histories.
+
+An Admin cannot:
+
+- Create or delete projects.
+- Change project settings, budgets, or account configurations.
+- Create or manage users or roles.
+- Change project assignments.
+- Access projects they are not assigned to.
+- Delete audit records.
+- Edit another project's financial records.
+
+### ROLE 3: SUPER ADMIN
+
+A Super Admin has organization-wide access.
+
+They can:
+
+- View all projects and transactions.
+- Create and manage projects.
+- Complete, archive, and reactivate projects.
+- Create and manage financial accounts.
+- Configure opening balances.
+- Create and change planned project budgets.
+- Manage transaction categories.
+- Create and invite users.
+- Assign or remove project memberships.
+- Assign Admin or User roles.
+- Activate or deactivate users.
+- View organization-wide financial dashboards.
+- Generate project-specific and organization-wide reports.
+- View and audit all financial activities.
+- Correct financial records through auditable operations.
+- Manage application-level settings.
+
+A Super Admin cannot erase historical audit entries or silently overwrite posted financial ledger entries.
+
+Prevent accidental removal or deactivation of the last active Super Admin.
+
+### Authorization implementation
+
+Every protected backend endpoint must verify:
+
+1. Authenticated user identity.
+2. Active user account status.
+3. System role.
+4. Project assignment.
+5. Resource ownership, where applicable.
+6. Operation-specific permissions.
+
+Never rely only on hidden UI buttons or frontend role checks.
+
+All database queries must apply the correct project and user restrictions.
+
+Users must not bypass restrictions by changing URL IDs, project IDs, request bodies, or API parameters.
+
+---
+
+## 5. USER MANAGEMENT AND AUTHENTICATION
+
+Only the Super Admin can provision application users.
+
+Do not provide unrestricted public self-registration.
+
+Required authentication features:
+
+- Email/password login
+- Google sign-in
+- Forgot-password workflow
+- Password reset
+- Logout
+- Session restoration
+- Disabled account handling
+- Authentication error messages
+- Protected application routes
+
+Super Admin user management:
+
+- Create or invite users
+- View users
+- Search users
+- Edit profile and role
+- Assign multiple projects
+- Remove project assignments
+- Activate and deactivate accounts
+- Review account creation and update history
+
+User data fields:
+
+- Unique ID
+- Full name
+- Email
+- Optional phone
+- Role
+- Account status
+- Preferred language
+- Created date
+- Last login
+- Project assignments
+
+Use Firebase Authentication as the identity provider.
+
+Only preauthorized, active application users may access organizational data, including when authenticating with Google.
+
+Map verified Firebase identities to application user records securely.
+
+Support secure invitation/password setup without hardcoded passwords.
+
+Implement a secure first-Super-Admin bootstrap procedure using a preauthorized identity and server-side configuration. Never publish a default administrative password.
+
+If invitation email delivery requires an external email service, implement a proper integration boundary and document the configuration. Do not claim invitations were emailed unless delivery succeeded.
+
+---
+
+## 6. PROJECT FINANCIAL ACCOUNTS
+
+Each project can contain multiple financial accounts.
+
+Supported account types:
+
+- Cash account
+- Bank account
+
+Each account should contain:
+
+- Unique account ID
+- Project ID
+- Account name
+- Account type
+- Optional bank name
+- Optional masked bank account identifier
+- Opening balance
+- Opening balance effective date
+- Status (active/inactive)
+- Created by
+- Created date
+
+Avoid storing sensitive online banking credentials.
+
+Examples:
+
+Project A:
+- Main Cash Account
+- Bank Account 01
+- Petty Cash Account
+
+Project B:
+- Community Cash Account
+- Project Bank Account
+
+All accounts belong to exactly one project.
+
+Only the Super Admin can create or configure accounts.
+
+### Opening balances
+
+Opening balances must be recorded as separate auditable financial events.
+
+Opening balances are not ordinary income.
+
+Do not include them in donation or operational income totals.
+
+An existing account's opening balance must not be silently overwritten after financial activity starts.
+
+Subsequent corrections must use a controlled, documented adjustment procedure.
+
+### Available balance calculation
+
+For any account:
+
+Available Balance =
+Opening Balance
++ Posted Income
++ Cash Donations Received
++ Incoming Transfers
+- Posted Expenses
+- Outgoing Transfers
++/- Authorized Adjustments
+
+Cash donations must not be counted twice as both donations and separate income.
+
+Void transactions and reversed entries must not affect effective account balances.
+
+Use an atomic accounting/ledger mechanism to ensure consistent calculations.
+
+---
+
+## 7. INCOME MANAGEMENT
+
+Implement a complete income entry module.
+
+Income fields:
+
+- Unique transaction/reference number
+- Project
+- Destination financial account
+- Transaction date
+- Income category
+- Description
+- Amount in LKR
+- Optional source or payer
+- Optional payment reference
+- Optional receipt image/PDF
+- Created by
+- Created timestamp
+- Last updated timestamp
+- Transaction status
+
+Default income categories can include:
+
+- Fundraising
+- Sponsorship
+- Membership contribution
+- Other income
+
+Cash donations must be tracked using the dedicated donation workflow and appear as a defined subtype of income.
+
+Support:
+
+- Create income
+- View transaction details
+- Edit with audit history
+- Void with reason
+- Search and filtering
+- Receipt attachments
+
+All changes must immediately update relevant financial balances and reports through consistent posting logic.
+
+---
+
+## 8. EXPENSE MANAGEMENT
+
+Implement project expense management.
+
+Expense fields:
+
+- Unique transaction/reference number
+- Project
+- Source financial account
+- Transaction date
+- Expense category
+- Description
+- Amount in LKR
+- Payee/vendor name
+- Optional payment reference
+- Optional receipt image/PDF
+- Created by
+- Created timestamp
+- Last updated timestamp
+- Transaction status
+
+Example expense categories:
+
+- Materials
+- Transport
+- Food and refreshments
+- Equipment
+- Event expenses
+- Services
+- Administrative expenses
+- Other expenses
+
+The Super Admin can manage project expense categories.
+
+Expense operations:
+
+- Create
+- View
+- Edit
+- Void with reason
+- Search
+- Filter
+- Upload/view receipts
+
+On posting an expense:
+
+- Validate positive amount.
+- Verify project assignment.
+- Verify the selected account belongs to the selected project.
+- Verify the account is active.
+- Validate that sufficient funds are available.
+- Update effective account balance.
+- Update project spending totals.
+- Update budget remaining.
+- Include the transaction in appropriate financial reports.
+
+Do not permit an account to become negative under normal operations.
+
+Budget overspending should generate a visible warning but should not automatically prevent spending when the financial account has adequate available funds.
+
+---
+
+## 9. CASH DONATIONS
+
+Cash donations must be recorded separately in the interface while remaining part of financial income.
+
+Required cash donation fields:
+
+- Donation reference number
+- Project
+- Donor or anonymous indicator
+- Donation date
+- Amount in LKR
+- Receiving account
+- Optional purpose
+- Optional reference number
+- Optional receipt
+- Notes
+- Created by
+
+Cash donation behavior:
+
+- Increase the destination account's available balance.
+- Increase total cash donations.
+- Include the donation exactly once in total cash income.
+- Include it in donor history, when a donor is associated.
+- Support editing, voiding, searching, and reporting.
+
+Never double count a cash donation when generating totals.
+
+---
+
+## 10. ITEM DONATIONS
+
+Support non-cash or in-kind donations.
+
+Required item donation fields:
+
+- Donation reference
+- Project
+- Donor or anonymous indicator
+- Donation date
+- Item name
+- Description
+- Quantity
+- Unit of measure
+- Estimated unit value in LKR
+- Estimated total value in LKR
+- Notes
+- Optional supporting document
+- Created by
+
+Examples:
+
+- 20 school bags
+- 50 books
+- 100 kg of rice
+- 15 chairs
+
+Automatically calculate:
+
+Estimated Total Value = Quantity × Estimated Unit Value
+
+Allow an authorized user to enter an estimated total value directly when appropriate.
+
+Important:
+
+- Item donation values are non-cash.
+- Item donations do not increase cash or bank balances.
+- Item donation values do not count as cash income.
+- Display them separately in financial summaries.
+- Do not implement full inventory distribution, stock movements, or stock valuation workflows in this version.
+
+Provide item donation reporting by project, donor, item, date, quantity, and estimated value.
+
+---
+
+## 11. DONOR MANAGEMENT
+
+Implement a project-aware donor directory.
+
+Required donor fields:
+
+- Donor ID
+- Name
+- Type: Individual or Organization
+- Optional email
+- Optional phone
+- Optional address
+- Notes
+- Created date
+
+Support anonymous donations without requiring personal information.
+
+Features:
+
+- Search donors
+- Create donor records
+- Edit donor information when authorized
+- Associate donors with cash donations
+- Associate donors with item donations
+- View donor donation history
+- Calculate total cash contributions
+- Calculate total estimated non-cash contributions
+- Filter donors by assigned project
+
+Protect personal contact information.
+
+Admins should access donor records only within assigned projects.
+
+Normal Users may enter donor information for their own donations but must not browse confidential donor data belonging to other users.
+
+Super Admins can review organization-wide donor data.
+
+Do not expose donor email addresses or phone numbers in public reports.
+
+---
+
+## 12. ACCOUNT-TO-ACCOUNT TRANSFERS
+
+Support transfers between financial accounts belonging to the same project.
+
+Only Admins assigned to the project and Super Admins may initiate transfers.
+
+Transfer fields:
+
+- Transfer reference
+- Project
+- Source account
+- Destination account
+- Amount
+- Transfer date
+- Description
+- Optional supporting reference
+- Created by
+- Created timestamp
+
+Rules:
+
+- Source and destination accounts must be different.
+- Both accounts must belong to the same project.
+- Transfer amount must be positive.
+- Source account must have sufficient balance.
+- Source account decreases by the transfer amount.
+- Destination account increases by exactly the same amount.
+- Both movements must be created atomically.
+- Transfers must not increase project income.
+- Transfers must not increase project expenses.
+- Transfers must not affect budget spending.
+- A failed transfer must leave both balances unchanged.
+- Transfer voids/corrections must use audited reversals.
+
+Do not support direct transfers between different projects in this version.
+
+---
+
+## 13. PROJECT BUDGET MANAGEMENT
+
+Every project may have an overall planned budget.
+
+Only the Super Admin may set or change the planned budget.
+
+Track:
+
+- Planned Budget
+- Actual Project Expenses
+- Remaining Budget
+- Budget Utilization Percentage
+- Budget Overrun
+
+Calculations:
+
+Remaining Budget = Planned Budget - Total Effective Project Expenses
+
+Budget Utilization % = (Total Effective Project Expenses / Planned Budget) × 100
+
+Handle zero or missing budgets safely.
+
+Budget calculations are project-lifetime totals by default.
+
+Display overspending clearly rather than hiding negative budget remaining values.
+
+Do not confuse the remaining planned budget with available money in cash and bank accounts.
+
+Cash donations increase available funds but do not automatically increase the approved planned budget.
+
+Item donations must be reported separately.
+
+Provide a budget progress bar and budget utilization chart.
+
+---
+
+## 14. FINANCIAL POSTING, CORRECTIONS, AND AUDIT LOGS
+
+Financial accuracy is a critical requirement.
+
+Implement a reliable posted-transaction model with an immutable ledger or equivalent append-only financial movement history.
+
+Support:
+
+- Posted transactions
+- Edited transactions with revisions
+- Voided transactions
+- Reversal movements
+- Authorized corrections
+- Full audit history
+
+Never silently alter or erase a posted ledger movement.
+
+When editing a posted financial transaction, preserve the original values and create the necessary reversal/replacement movements atomically.
+
+A voided transaction should be excluded from effective income, expense, donation, and balance calculations while remaining visible in historical/audit views.
+
+Audit entries should contain:
+
+- Audit ID
+- Entity type
+- Entity ID
+- Action
+- Performed by
+- Timestamp
+- Project ID
+- Previous values
+- New values
+- Reason, when applicable
+
+Audit logs must not contain passwords, authentication tokens, or other secrets.
+
+Prevent duplicate financial postings caused by repeated submissions or network retries.
+
+Use database transactions, appropriate locking/consistency controls, and idempotency keys for money-moving operations.
+
+Transaction dates should reflect Sri Lanka local calendar dates. Store event timestamps in UTC.
+
+Do not allow future-dated transactions to appear as already received or spent.
+
+---
+
+## 15. DASHBOARDS
+
+Create separate dashboard experiences based on role.
+
+### USER DASHBOARD
+
+Show only personal information related to assigned projects:
+
+- Assigned project list
+- Number of transactions created
+- My recorded income
+- My recorded expenses
+- My submitted cash donations
+- My submitted item donations
+- Recent personal activity
+- Quick Add Transaction actions
+
+Clearly label personal totals as "My Transactions" rather than project-wide totals.
+
+Do not leak project-wide balances or other users' financial records.
+
+### ADMIN DASHBOARD
+
+Show data only for assigned projects:
+
+- Assigned project selector
+- Project account balances
+- Total income
+- Total expenses
+- Cash donations
+- Item donations
+- Project budget
+- Available balance
+- Monthly trends
+- Expense categories
+- Recent project transactions
+- Report generation shortcuts
+
+### SUPER ADMIN DASHBOARD
+
+Show organization-wide information:
+
+- Total number of projects
+- Active, completed, and archived projects
+- Total income
+- Total expenses
+- Total cash donations
+- Total estimated item donations
+- Total available account balances
+- Project budget utilization
+- Projects with budget overruns
+- Recent transactions
+- Project financial comparisons
+- Financial charts
+- User/activity overview
+
+All totals must be based on effective authorized records.
+
+Organization-wide totals must not double count transfers or donations.
+
+---
+
+## 16. PROJECT SUMMARY REPORTS
+
+This is one of the most important modules.
+
+**Every project must have a dedicated "Generate Summary Report" function.**
+
+Place this function prominently on the project detail and project reports pages.
+
+Allow the user to select:
+
+- Project
+- Date range
+- Report language
+- Export format
+
+Supported date filters:
+
+- Today
+- Custom day
+- Current month
+- Previous month
+- Current year
+- Custom date range
+- All-time
+
+### Project summary report content
+
+The report must include:
+
+**A. Project information**
+- Project name
+- Project code
+- Description
+- Project status
+- Report period
+- Report generation date
+
+**B. Financial overview**
+- Opening balance at start of period
+- Total ordinary income
+- Total cash donations
+- Total cash income including cash donations
+- Total expenses
+- Net cash movement from external income/expenses
+- Closing available account balance
+- Planned project budget
+- Budget utilization
+- Remaining project budget
+
+**C. Account balances**
+- Cash account balances
+- Bank account balances
+- Total closing balance
+- Account-wise opening and closing balances
+- Transfers in and out, without treating transfers as income/expenses
+
+**D. Income analysis**
+- Income by category
+- Income by account
+- Income by month or selected interval
+- Cash donations as a distinct breakdown
+
+**E. Expense analysis**
+- Total expenses
+- Category-wise expenses
+- Expense trends
+- Highest expense categories
+
+**F. Donation analysis**
+- Total cash donation amount
+- Number of cash donations
+- Number of item donation records
+- Total estimated item donation value
+- Item quantities and types
+- Donor contribution summaries where authorized
+
+**G. Charts**
+- Income versus expenses
+- Expense category distribution
+- Income distribution
+- Financial trend over time
+- Budget utilization
+
+**H. Detailed transactions**
+- Date
+- Reference
+- Type
+- Category
+- Description
+- Account
+- Amount
+- Status
+
+### Report correctness rules
+
+For a date-range report, the opening account balance must be calculated as of the beginning of the selected period.
+
+The closing balance must be calculated as of the end of the selected period.
+
+Do not use the project's current balance as the historical closing balance for an older report.
+
+Financial totals should respect the report's selected date range.
+
+Budget utilization remains project-lifetime by default and must be labeled accordingly.
+
+Only authorized Admins and Super Admins may generate complete project financial reports.
+
+Provide a clean print-friendly report layout.
+
+---
+
+## 17. ORGANIZATION-WIDE REPORTS
+
+Super Admins can generate consolidated reports across all projects.
+
+Provide:
+
+- Organization financial summary
+- Project comparison report
+- Total income report
+- Total expense report
+- Cash donation report
+- Item donation report
+- Account balances report
+- Budget performance report
+- Detailed transaction report
+
+Allow filtering by project, status, transaction category, account, user, and date.
+
+Avoid double counting transfers and cash donations.
+
+Provide clear subtotal and grand-total calculations.
+
+---
+
+## 18. PDF AND EXCEL EXPORT
+
+Every major report should support:
+
+- View in application
+- Export as PDF
+- Export as Excel (.xlsx)
+
+PDF requirements:
+
+- Professional document layout
+- Organization name
+- Project name
+- Report title
+- Selected period
+- Summary values
+- Appropriate tables
+- Charts where supported
+- Page numbers for multipage reports
+- Report generation timestamp
+- Correct LKR currency formatting
+- Readable Sinhala and Tamil text
+
+Excel requirements:
+
+- Actual numeric cells for money amounts
+- Useful worksheet names
+- Clear column headings
+- Filters and formatted tables
+- Currency formatting
+- Summary sheets when appropriate
+- Detailed transaction sheets
+- Accurate formulas or validated exported totals
+
+Exported reports must use the same financial calculation service as the UI.
+
+Enforce authorization before generating or downloading reports.
+
+Never generate a full-project export for a User who is permitted to see only their own transactions.
+
+---
+
+## 19. MULTILINGUAL SUPPORT
+
+Support three languages throughout the application:
+
+1. English (`en`)
+2. Sinhala (`si`)
+3. Tamil (`ta`)
+
+English is the default language.
+
+Create a global language selector.
+
+Persist each user's language preference.
+
+Translate:
+
+- Navigation
+- Buttons
+- Forms
+- Validation messages
+- Dashboard labels
+- Report headings
+- Transaction types
+- Categories
+- Status labels
+- Notifications
+- Authentication screens
+- Admin panel
+
+Use organized localization files or a suitable translation library.
+
+Ensure proper Unicode rendering and suitable typography for Sinhala and Tamil.
+
+All three languages should use correct layout spacing and readable fonts.
+
+Avoid mixing untranslated English interface text into Sinhala and Tamil screens except for proper nouns or intentional technical terms.
+
+User-provided project names, descriptions, donor names, and transaction notes should remain in their original entered language.
+
+Allow reports to use the selected interface language.
+
+Provide sensible fallback behavior when a translation is missing.
+
+---
+
+## 20. USER INTERFACE AND EXPERIENCE
+
+Design a modern, clean, professional accounting application.
+
+Visual style:
+
+- Light theme by default
+- Clean white and neutral backgrounds
+- Subtle blue/teal accents
+- Accessible contrast
+- Consistent spacing
+- Rounded cards
+- Clear typography
+- Professional financial data tables
+- Readable financial summary cards
+- Modern charts
+- Responsive navigation
+
+Do not create an overly decorative or complicated interface.
+
+Make the system easy for nontechnical community volunteers to use.
+
+### Layout
+
+Desktop:
+
+- Left sidebar
+- Top application header
+- Main dashboard workspace
+- Project selector
+- Language selector
+- User profile menu
+
+Mobile:
+
+- Responsive navigation
+- Collapsible sidebar or drawer
+- Stacked financial cards
+- Usable forms
+- Scrollable/responsive tables
+
+### Navigation
+
+Create role-aware navigation for:
+
+- Dashboard
+- Projects
+- Income
+- Expenses
+- Cash Donations
+- Item Donations
+- Donors
+- Financial Accounts
+- Transfers
+- Budgets
+- Reports
+- Users (Super Admin only)
+- Audit Logs (authorized roles)
+- Settings
+- Profile
+
+Hide unauthorized navigation items, while also enforcing access on the backend.
+
+### Usability
+
+Include:
+
+- Searchable data tables
+- Pagination
+- Sorting
+- Status filters
+- Date filters
+- Confirmation dialogs
+- Success and error notifications
+- Form validation
+- Loading states
+- Empty states
+- Clear explanations of financial calculations
+- Helpful error messages
+- Accessible labels and keyboard controls
+
+Format monetary values as Sri Lankan Rupees, displaying two decimal places consistently.
+
+---
+
+## 21. REQUIRED APPLICATION PAGES
+
+Implement these pages as functional screens:
+
+1. Login
+2. Forgot Password
+3. Dashboard
+4. My Projects
+5. All Projects (Super Admin)
+6. Create Project (Super Admin)
+7. Edit Project (Super Admin)
+8. Project Overview
+9. Project Financial Accounts
+10. Create Income
+11. Income List
+12. Create Expense
+13. Expense List
+14. Record Cash Donation
+15. Cash Donation List
+16. Record Item Donation
+17. Item Donation List
+18. Donor Directory
+19. Donor Details and History
+20. Account Transfers
+21. Project Budget
+22. Project Summary Report
+23. Detailed Financial Reports
+24. Organization Reports (Super Admin)
+25. User Management (Super Admin)
+26. Create/Invite User (Super Admin)
+27. User Project Assignments (Super Admin)
+28. Audit History
+29. Profile
+30. Application Settings
+
+Use reusable components rather than duplicating form and table logic.
+
+All pages must be connected through working routing and navigation.
+
+---
+
+## 22. DATABASE DESIGN
+
+Design a normalized relational PostgreSQL schema.
+
+Include at least the following entities:
+
+### users
+- id
+- firebase_uid
+- name
+- email
+- phone
+- role
+- status
+- preferred_language
+- created_at
+- updated_at
+- last_login_at
+
+### projects
+- id
+- code
+- name
+- description
+- location
+- start_date
+- end_date
+- status
+- planned_budget
+- created_by
+- created_at
+- updated_at
+
+### project_memberships
+- id
+- project_id
+- user_id
+- created_at
+
+### financial_accounts
+- id
+- project_id
+- name
+- type
+- masked_account_identifier
+- opening_balance
+- opening_date
+- status
+- created_at
+
+### transaction_categories
+- id
+- project_id
+- name
+- type
+- active
+
+### financial_transactions
+- id
+- project_id
+- type
+- category_id
+- amount
+- transaction_date
+- description
+- status
+- account_id
+- reference_number
+- created_by
+- created_at
+- updated_at
+- voided_by
+- voided_at
+- void_reason
+
+### ledger_entries
+- id
+- transaction_id
+- project_id
+- account_id
+- movement_type
+- signed_amount
+- effective_date
+- created_at
+- reversal_of_entry_id
+
+### transfers
+- id
+- project_id
+- source_account_id
+- destination_account_id
+- amount
+- transfer_date
+- reference_number
+- description
+- status
+- created_by
+- created_at
+
+### donors
+- id
+- project_id
+- name
+- type
+- email
+- phone
+- address
+- notes
+- created_at
+
+### cash_donations
+- id
+- project_id
+- transaction_id
+- donor_id
+- is_anonymous
+- amount
+- purpose
+- created_at
+
+### item_donations
+- id
+- project_id
+- donor_id
+- is_anonymous
+- donation_date
+- item_name
+- description
+- quantity
+- unit
+- estimated_unit_value
+- estimated_total_value
+- created_by
+- created_at
+- status
+
+### attachments
+- id
+- project_id
+- entity_type
+- entity_id
+- storage_object_key
+- original_filename
+- content_type
+- file_size
+- uploaded_by
+- created_at
+
+### audit_logs
+- id
+- project_id
+- actor_user_id
+- entity_type
+- entity_id
+- action
+- previous_values
+- new_values
+- reason
+- created_at
+
+Add additional tables as necessary for transaction revisions, account opening events, financial adjustments, settings, and system configuration.
+
+The schema above is a starting model, not permission to store redundant or inconsistent financial state.
+
+Ensure:
+
+- Proper foreign keys
+- Unique constraints
+- Appropriate indexes
+- Valid status/type enums
+- Safe migration scripts
+- Referential integrity
+- Immutable ledger behavior
+- Correct handling of anonymous donors
+- Secure user/project relationships
+- Precise numeric amount storage
+
+Avoid duplicate posting of income, cash donations, or transfers.
+
+---
+
+## 23. API AND BUSINESS LOGIC
+
+Create properly structured backend APIs for:
+
+- Authentication/session verification
+- User profile
+- User management
+- Project management
+- Project assignments
+- Financial accounts
+- Categories
+- Income
+- Expenses
+- Cash donations
+- Item donations
+- Donors
+- Transfers
+- Budgets
+- Reports
+- Attachments
+- Audit logs
+
+Use a service layer for financial calculations and posting.
+
+Do not duplicate accounting calculations across multiple frontend components.
+
+Use reusable backend authorization policies.
+
+All create, update, and void operations must validate user permissions.
+
+Validate inputs both on the frontend and on the backend.
+
+For write operations, server-side business rules are authoritative.
+
+Provide consistent API responses and meaningful error messages.
+
+Use pagination and appropriate filtering for large financial datasets.
+
+---
+
+## 24. SECURITY REQUIREMENTS
+
+Implement production-oriented security practices.
+
+Required controls:
+
+- Firebase token verification on protected requests
+- Project-scoped authorization
+- Role-scoped authorization
+- Ownership checks
+- Server-side input validation
+- Parameterized database queries
+- Protection against SQL injection
+- Protection against XSS
+- Secure CORS and CSRF handling appropriate to the authentication model
+- Appropriate rate limiting
+- Safe authentication error handling
+- Secure environment variables
+- No private service credentials embedded in frontend bundles
+- Restricted attachment access
+- Safe logging
+- Secure session handling
+- Least-privilege database and service identities
+
+Receipt upload security:
+
+- Allow appropriate image and PDF formats only
+- Validate MIME type and file contents
+- Apply file-size limits
+- Use private persistent object storage
+- Generate authorized, short-lived access URLs or authenticated downloads
+- Prevent unauthorized access to another project's documents
+
+Prevent users from changing ownership or project identifiers through crafted API requests.
+
+The application must fail closed when authorization cannot be verified.
+
+Do not treat AI-generated code as automatically security-approved.
+
+---
+
+## 25. DATA VALIDATION AND ACCOUNTING RULES
+
+Apply these rules consistently:
+
+1. Financial amounts must be positive for ordinary transaction creation.
+2. Monetary amounts support LKR with two decimal places.
+3. No double counting of cash donations.
+4. Item donations do not increase cash balances.
+5. Opening balances are not income.
+6. Transfers are not income or expenses.
+7. Financial account balances reflect effective ledger movements.
+8. A transaction belongs to exactly one project.
+9. An account belongs to exactly one project.
+10. Expenses require a valid source account.
+11. Income and cash donations require a valid destination account.
+12. Cross-project account transfers are prohibited.
+13. Void financial transactions are excluded from effective totals.
+14. Audit records remain intact after corrections.
+15. Budget remaining is based on actual effective project expenses.
+16. Financial reports must be accurate for historical date ranges.
+17. Concurrent transactions must not incorrectly overdraw an account.
+18. Duplicate requests must not create duplicate financial entries.
+19. Inactive project/account restrictions must be enforced.
+20. Report exports must respect permissions.
+
+Do not rely on frontend calculations alone for accounting correctness.
+
+---
+
+## 26. TESTING REQUIREMENTS
+
+Implement automated tests and document how to run them.
+
+Required testing areas:
+
+**Authentication**
+- Authorized login
+- Unauthorized login
+- Disabled user
+- Google sign-in authorization
+
+**Access control**
+- User cannot see another user's transactions.
+- User cannot access an unassigned project.
+- Admin cannot access an unassigned project.
+- Admin cannot change user roles.
+- Admin cannot create a project.
+- Super Admin can access assigned and organization-wide management features.
+
+**Financial accuracy**
+- Income increases account balances.
+- Expenses decrease account balances.
+- Cash donations increase income exactly once.
+- Item donations do not change cash balances.
+- Same-project transfers preserve the total project cash balance.
+- Insufficient-funds transfers are rejected.
+- Failed transfers do not partially update balances.
+- Voiding a transaction reverses its effective impact.
+- Historical reports calculate correct opening and closing balances.
+- Budget remaining is calculated correctly.
+- Concurrent requests cannot overspend an account.
+- Duplicate submissions do not duplicate ledger entries.
+
+**Reporting**
+- Project summary totals are correct.
+- Date filters behave correctly.
+- PDF and Excel data match backend calculations.
+- Multilingual report labels render correctly.
+- Users cannot export unauthorized project reports.
+
+**UI**
+- Forms submit successfully.
+- Navigation works.
+- Project selectors work.
+- Language selection works.
+- Tables filter correctly.
+- Responsive layouts work.
+
+Provide tests for critical business logic and access-control boundaries.
+
+---
+
+## 27. DEPLOYMENT AND OPERATIONS
+
+Prepare the application for deployment through Google AI Studio and Google Cloud Run.
+
+Include:
+
+- Environment variable documentation
+- Firebase configuration instructions
+- Cloud SQL setup
+- Database migrations
+- Secure initial Super Admin creation
+- Private attachment storage setup
+- Production build instructions
+- Deployment instructions
+- Health-check endpoint
+- Logging guidance
+- Backup and recovery guidance
+- Database restore procedure
+- Safe deployment and migration practices
+
+Do not store persistent files in the temporary Cloud Run filesystem.
+
+For real production use, document the requirements for a properly managed Google Cloud environment, including billing, backups, database availability, security, and monitoring.
+
+Do not assume the free Starter Tier provides all production infrastructure guarantees.
+
+---
+
+## 28. ACCEPTANCE CRITERIA
+
+The application is only functionally complete when the following scenarios work end to end:
+
+**Scenario A: New project**
+1. Super Admin logs in.
+2. Super Admin creates a project.
+3. Super Admin defines the planned budget.
+4. Super Admin creates cash and bank accounts with opening balances.
+5. Super Admin assigns a User and an Admin.
+
+**Scenario B: Record expenses**
+1. User signs in.
+2. User selects an assigned project.
+3. User creates an expense.
+4. Expense is persisted to the database.
+5. Source account's effective balance decreases.
+6. User sees the expense in their transaction history.
+7. Admin sees it in the full project transaction list.
+
+**Scenario C: Record cash donation**
+1. User selects a project.
+2. User selects or creates a donor, or chooses anonymous.
+3. User records a cash donation.
+4. The receiving account balance increases.
+5. Cash donation reports update.
+6. Total income includes the donation exactly once.
+
+**Scenario D: Record item donation**
+1. User selects a project.
+2. User enters item details and quantity.
+3. Estimated value is recorded.
+4. Item donation report updates.
+5. Cash/bank account balances remain unchanged.
+
+**Scenario E: Financial transfer**
+1. Admin selects two accounts in one assigned project.
+2. Admin transfers funds.
+3. Source decreases.
+4. Destination increases.
+5. Project-wide available money remains unchanged.
+6. The transfer is auditable.
+
+**Scenario F: Generate project summary**
+1. Admin opens an assigned project.
+2. Admin selects a month.
+3. The system calculates the correct opening balance, income, expenses, donations, and closing balances.
+4. The report displays charts and category breakdowns.
+5. Admin exports the report as PDF or Excel.
+
+**Scenario G: Access security**
+1. User attempts to open another user's transaction.
+2. Backend rejects access.
+3. Admin attempts to open an unassigned project.
+4. Backend rejects access.
+5. A disabled user cannot retrieve protected data.
+
+**Scenario H: Persistence**
+1. User creates a transaction.
+2. User logs out.
+3. User logs in again from another browser/device.
+4. The same saved transaction is retrieved from the real database.
+
+---
+
+## 29. IMPLEMENTATION ORDER
+
+Build the application in this logical sequence:
+
+**Phase 1: Foundation**
+- Project setup
+- Database connection
+- Authentication
+- Roles and authorization
+- Secure initial Super Admin setup
+- Main responsive layout
+
+**Phase 2: Core financial functionality**
+- Project management
+- User project assignments
+- Cash/bank accounts
+- Opening balances
+- Income
+- Expenses
+- Ledger posting
+- Audit and void handling
+
+**Phase 3: Donation management**
+- Donor directory
+- Cash donations
+- Item donations
+- Donation history
+
+**Phase 4: Advanced financial functionality**
+- Same-project transfers
+- Planned budgets
+- Account balance calculations
+- Historical financial calculations
+
+**Phase 5: Dashboard and reporting**
+- Role-based dashboards
+- Project summary reports
+- Organization reports
+- Charts
+- PDF export
+- Excel export
+
+**Phase 6: Completion**
+- English, Sinhala, and Tamil translations
+- Secure attachments
+- Validation and error handling
+- Automated tests
+- Deployment configuration
+- Production readiness documentation
+
+Preserve working functionality when moving between phases.
+
+Do not replace existing working modules with mocks.
+
+If implementation must span multiple AI Studio prompts, complete each phase coherently and state what is implemented, what remains, and what requires external configuration.
+
+---
+
+## 30. FINAL OUTPUT REQUIREMENTS
+
+Generate the actual application source code and working functionality.
+
+Provide:
+
+1. A complete functional React frontend.
+2. A real Node.js backend.
+3. A PostgreSQL database schema and migrations.
+4. Firebase Authentication integration.
+5. Secure role-based and project-based access control.
+6. Functional financial transactions and ledger posting.
+7. Cash and item donation management.
+8. Financial accounts and transfers.
+9. Project budgets.
+10. Project and organization-wide reporting.
+11. PDF and Excel report generation.
+12. English, Sinhala, and Tamil language support.
+13. Private receipt storage.
+14. Audit history.
+15. Automated tests.
+16. Deployment and configuration instructions.
+
+Clearly identify any incomplete functionality or external setup needed.
+
+Never mark the application production-ready merely because the preview renders successfully.
+
+**Start by generating the application architecture, database schema, authentication foundation, and responsive UI. Then implement the complete system through the phases above. Prioritize financial accuracy, security, and actual working functionality over visual decoration.**
+
+Build Community Finance Manager now.
