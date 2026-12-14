@@ -12,7 +12,7 @@ import {
   canViewProjectFinances,
   canViewTransaction,
   type AuthContextUser,
-} from './rbac';
+} from './rbac.js';
 
 const superAdmin: AuthContextUser = {
   id: 'u_super',

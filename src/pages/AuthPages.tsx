@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Lock, Shield, Globe } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n/translations';
-import { apiRequest } from '../lib/api';
+import { ApiError, apiRequest } from '../lib/api';
 import { AlertNotice } from '../components/ui/Primitives';
 import type { Language } from '../shared/types';
 
@@ -61,7 +61,7 @@ export function LoginPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<{ message: string; isDbError: boolean } | null>(null);
 
   const checkStatus = () => {
     setChecking(true);
@@ -73,11 +73,12 @@ export function LoginPage() {
         if (res.organizationName) setOrgName(res.organizationName);
       })
       .catch((err: unknown) => {
+        const isDbError = !(err instanceof ApiError) || err.status === 503;
         const msg =
           err instanceof Error && err.message
             ? err.message
-            : 'Unable to reach the server. Please verify your database connection and retry.';
-        setConnectionError(msg);
+            : 'Unable to reach the server. Please verify your deployment and database connection.';
+        setConnectionError({ message: msg, isDbError });
       })
       .finally(() => setChecking(false));
   };
@@ -139,18 +140,24 @@ export function LoginPage() {
       <AuthShell>
         <div className="bg-white border border-slate-200 rounded-lg p-6 sm:p-8 space-y-4">
           <div>
-            <h1 className="text-lg font-semibold text-slate-900">Database Connection Needed</h1>
+            <h1 className="text-lg font-semibold text-slate-900">
+              {connectionError.isDbError ? 'Database Connection Needed' : 'API Service Unavailable'}
+            </h1>
             <p className="mt-1 text-sm text-slate-600">
-              The server is running, but could not complete the connection to MongoDB.
+              {connectionError.isDbError
+                ? 'The server is running, but could not complete the connection to MongoDB.'
+                : 'The frontend could not reach the backend initialization endpoint (/api/auth/bootstrap-status).'}
             </p>
           </div>
-          <AlertNotice type="error" message={connectionError} />
-          <div className="text-xs text-slate-600 space-y-1.5 bg-slate-50 border border-slate-200 rounded-md p-3.5">
-            <p className="font-semibold text-slate-800">Quick checklist for MongoDB Atlas:</p>
-            <p>1. Open MongoDB Atlas &rarr; <strong>Network Access</strong> &rarr; <strong>Add IP Address</strong> &rarr; <strong>Allow Access from Anywhere (0.0.0.0/0)</strong>.</p>
-            <p>2. Confirm your cluster is active (not paused) and your database user has read/write permission.</p>
-            <p>3. Click <strong>Retry Connection</strong> below once updated.</p>
-          </div>
+          <AlertNotice type="error" message={connectionError.message} />
+          {connectionError.isDbError && (
+            <div className="text-xs text-slate-600 space-y-1.5 bg-slate-50 border border-slate-200 rounded-md p-3.5">
+              <p className="font-semibold text-slate-800">Quick checklist for MongoDB Atlas:</p>
+              <p>1. Open MongoDB Atlas &rarr; <strong>Network Access</strong> &rarr; <strong>Add IP Address</strong> &rarr; <strong>Allow Access from Anywhere (0.0.0.0/0)</strong>.</p>
+              <p>2. Confirm your cluster is active (not paused) and your database user has read/write permission.</p>
+              <p>3. Click <strong>Retry Connection</strong> below once updated.</p>
+            </div>
+          )}
           <button
             type="button"
             onClick={checkStatus}

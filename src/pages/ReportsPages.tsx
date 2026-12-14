@@ -411,6 +411,7 @@ export function ProjectSummaryReportPage() {
                     <th className="text-right font-medium px-3 py-2.5">Expenses</th>
                     <th className="text-right font-medium px-3 py-2.5">Trf In</th>
                     <th className="text-right font-medium px-3 py-2.5">Trf Out</th>
+                    <th className="text-right font-medium px-3 py-2.5">Adj.</th>
                     <th className="text-right font-medium px-3 py-2.5">Closing</th>
                   </tr>
                 </thead>
@@ -437,6 +438,9 @@ export function ProjectSummaryReportPage() {
                       </td>
                       <td className="px-3 py-2.5 text-right tabular-nums text-slate-600">
                         {formatLkr(a.transfersOutCents, false)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate-600">
+                        {formatLkr(a.adjustmentsCents, false)}
                       </td>
                       <td className="px-3 py-2.5 text-right tabular-nums font-semibold text-slate-900">
                         {formatLkr(a.closingBalanceAtPeriodEndCents, false)}
@@ -690,6 +694,10 @@ export function DetailedReportsPage() {
   const [type, setType] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [summary, setSummary] = useState({ postedIncomeCents: 0, postedExpenseCents: 0 });
   const [rows, setRows] = useState<Array<{
     id: string;
     transactionDate: string;
@@ -707,22 +715,37 @@ export function DetailedReportsPage() {
 
   useEffect(() => {
     setLoading(true);
-    const qs = new URLSearchParams({ pageSize: '100' });
+    const qs = new URLSearchParams({ page: String(page), pageSize: '50' });
     if (projectId) qs.set('projectId', projectId);
     if (type) qs.set('type', type);
     if (dateFrom) qs.set('dateFrom', dateFrom);
     if (dateTo) qs.set('dateTo', dateTo);
-    apiRequest<{ transactions: typeof rows }>(`/transactions?${qs.toString()}`)
-      .then((res) => setRows(res.transactions))
+    apiRequest<{
+      transactions: typeof rows;
+      summary?: { postedIncomeCents: number; postedExpenseCents: number };
+      pagination?: { total: number; totalPages: number };
+    }>(`/transactions?${qs.toString()}`)
+      .then((res) => {
+        setRows(res.transactions);
+        setTotal(res.pagination?.total ?? res.transactions.length);
+        setTotalPages(res.pagination?.totalPages ?? 1);
+        if (res.summary) {
+          setSummary(res.summary);
+        } else {
+          const inc = res.transactions
+            .filter((r) => r.status === 'POSTED' && (r.type === 'INCOME' || r.type === 'CASH_DONATION'))
+            .reduce((s, r) => s + r.amountCents, 0);
+          const exp = res.transactions
+            .filter((r) => r.status === 'POSTED' && r.type === 'EXPENSE')
+            .reduce((s, r) => s + r.amountCents, 0);
+          setSummary({ postedIncomeCents: inc, postedExpenseCents: exp });
+        }
+      })
       .finally(() => setLoading(false));
-  }, [projectId, type, dateFrom, dateTo]);
+  }, [projectId, type, dateFrom, dateTo, page]);
 
-  const postedIncome = rows
-    .filter((r) => r.status === 'POSTED' && (r.type === 'INCOME' || r.type === 'CASH_DONATION'))
-    .reduce((s, r) => s + r.amountCents, 0);
-  const postedExpense = rows
-    .filter((r) => r.status === 'POSTED' && r.type === 'EXPENSE')
-    .reduce((s, r) => s + r.amountCents, 0);
+  const postedIncome = summary.postedIncomeCents;
+  const postedExpense = summary.postedExpenseCents;
 
   return (
     <div className="space-y-5">
@@ -734,7 +757,10 @@ export function DetailedReportsPage() {
         <select
           aria-label="Filter by project"
           value={projectId}
-          onChange={(e) => setProjectId(e.target.value)}
+          onChange={(e) => {
+            setProjectId(e.target.value);
+            setPage(1);
+          }}
           className="h-9 px-3 text-sm border border-slate-300 rounded-md bg-white"
         >
           <option value="">{t('common.allProjects')}</option>
@@ -747,7 +773,10 @@ export function DetailedReportsPage() {
         <select
           aria-label="Filter by type"
           value={type}
-          onChange={(e) => setType(e.target.value)}
+          onChange={(e) => {
+            setType(e.target.value);
+            setPage(1);
+          }}
           className="h-9 px-3 text-sm border border-slate-300 rounded-md bg-white"
         >
           <option value="">All Types</option>
@@ -759,21 +788,27 @@ export function DetailedReportsPage() {
           type="date"
           aria-label="From date"
           value={dateFrom}
-          onChange={(e) => setDateFrom(e.target.value)}
+          onChange={(e) => {
+            setDateFrom(e.target.value);
+            setPage(1);
+          }}
           className="h-9 px-3 text-sm border border-slate-300 rounded-md"
         />
         <input
           type="date"
           aria-label="To date"
           value={dateTo}
-          onChange={(e) => setDateTo(e.target.value)}
+          onChange={(e) => {
+            setDateTo(e.target.value);
+            setPage(1);
+          }}
           className="h-9 px-3 text-sm border border-slate-300 rounded-md"
         />
       </div>
 
       <MetricStrip
         items={[
-          { label: 'Matching Records', value: String(rows.length) },
+          { label: 'Matching Records', value: String(total) },
           { label: 'Filtered Cash Inflows (Posted)', value: formatLkr(postedIncome), tone: 'positive' },
           { label: 'Filtered Expenses (Posted)', value: formatLkr(postedExpense), tone: 'negative' },
           { label: 'Filtered Net Movement', value: formatLkr(postedIncome - postedExpense) },
@@ -818,6 +853,31 @@ export function DetailedReportsPage() {
               </tbody>
             </table>
           </div>
+          {totalPages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+              <span>
+                Page {page} of {totalPages} ({total} total)
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => p - 1)}
+                  className="px-3 py-1 border border-slate-300 rounded disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="px-3 py-1 border border-slate-300 rounded disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -837,10 +897,12 @@ export function OrganizationReportsPage() {
     periodLabel: string;
     totals: {
       openingBalanceCents: number;
+      newAccountOpeningsCents?: number;
       ordinaryIncomeCents: number;
       cashDonationsCents: number;
       totalCashIncomeCents: number;
       totalExpensesCents: number;
+      adjustmentsCents?: number;
       closingBalanceCents: number;
       totalCashAccountsCents: number;
       totalBankAccountsCents: number;
@@ -854,10 +916,12 @@ export function OrganizationReportsPage() {
       name: string;
       status: string;
       openingBalanceCents: number;
+      newAccountOpeningsCents?: number;
       ordinaryIncomeCents: number;
       cashDonationsCents: number;
       totalCashIncomeCents: number;
       totalExpensesCents: number;
+      adjustmentsCents?: number;
       closingBalanceCents: number;
       itemDonationEstimatedCents: number;
       lifetimeBudget: { plannedBudgetCents: number; utilizationPercent: number | null; isOverrun: boolean };
@@ -1016,7 +1080,9 @@ export function OrganizationReportsPage() {
                     <td className="px-3 py-2.5">
                       <StatusText status={p.status} />
                     </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{formatLkr(p.openingBalanceCents, false)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      {formatLkr(p.openingBalanceCents + (p.newAccountOpeningsCents ?? 0) + (p.adjustmentsCents ?? 0), false)}
+                    </td>
                     <td className="px-3 py-2.5 text-right tabular-nums text-emerald-700">
                       {formatLkr(p.totalCashIncomeCents, false)}
                     </td>
@@ -1038,7 +1104,14 @@ export function OrganizationReportsPage() {
                   <td className="px-3 py-2.5" colSpan={2}>
                     GRAND TOTAL (LKR)
                   </td>
-                  <td className="px-3 py-2.5 text-right tabular-nums">{formatLkr(report.totals.openingBalanceCents, false)}</td>
+                  <td className="px-3 py-2.5 text-right tabular-nums">
+                    {formatLkr(
+                      report.totals.openingBalanceCents +
+                        (report.totals.newAccountOpeningsCents ?? 0) +
+                        (report.totals.adjustmentsCents ?? 0),
+                      false,
+                    )}
+                  </td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{formatLkr(report.totals.totalCashIncomeCents, false)}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{formatLkr(report.totals.totalExpensesCents, false)}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{formatLkr(report.totals.closingBalanceCents, false)}</td>

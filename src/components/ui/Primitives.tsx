@@ -213,11 +213,22 @@ export function ReceiptUploadField({
   onChange: (file: PendingReceiptFile | null) => void;
 }) {
   const { t } = useI18n();
+  const [fileError, setFileError] = React.useState<string | null>(null);
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    setFileError(null);
     if (!file) return;
+    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+    if (!allowed.includes(file.type)) {
+      setFileError('Only JPEG, PNG, WebP images and PDF files are supported.');
+      e.target.value = '';
+      onChange(null);
+      return;
+    }
     if (file.size > 4 * 1024 * 1024) {
+      setFileError('File exceeds the 4 MB maximum size limit. Please compress or resize the receipt.');
+      e.target.value = '';
       onChange(null);
       return;
     }
@@ -240,6 +251,11 @@ export function ReceiptUploadField({
       <label className="block text-sm font-medium text-slate-700 mb-1.5">
         {t('common.receipt')} <span className="text-slate-400 font-normal">(JPEG, PNG, WebP, PDF · max 4 MB)</span>
       </label>
+      {fileError && (
+        <p role="alert" className="mb-2 text-xs font-medium text-red-700">
+          {fileError}
+        </p>
+      )}
       {value ? (
         <div className="flex items-center justify-between gap-3 px-3 py-2 bg-slate-50 border border-slate-200 rounded-md text-sm">
           <div className="flex items-center gap-2 min-w-0">

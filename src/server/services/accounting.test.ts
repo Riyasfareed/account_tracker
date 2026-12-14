@@ -7,8 +7,9 @@ import {
   computeProjectBudget,
   formatLkr,
   parseLkrToCents,
+  validateAccountChronologicalBalance,
   validateTransactionDate,
-} from './accounting';
+} from './accounting.js';
 import type {
   DonorRecord,
   FinancialAccountRecord,
@@ -18,7 +19,7 @@ import type {
   ProjectRecord,
   TransactionCategoryRecord,
   UserRecord,
-} from '../../shared/types';
+} from '../../shared/types.js';
 
 test('parseLkrToCents parses exact decimal values without float precision drift', () => {
   assert.equal(parseLkrToCents('12500.50'), 1250050);
@@ -311,4 +312,21 @@ test('account balance, cash donation non-double-counting, transfers, void revers
   assert.equal(budget.overrunCents, 1000000);
   assert.equal(budget.isOverrun, true);
   assert.equal(budget.utilizationPercent, 110);
+});
+
+test('validateAccountChronologicalBalance rejects backdated outflows that create negative intermediate balances', () => {
+  const acc = { id: 'acc_1', name: 'Main Cash Account' };
+  const validHistory = [
+    { accountId: 'acc_1', effectiveDate: '2026-02-01', signedAmountCents: 100000 },
+    { accountId: 'acc_1', effectiveDate: '2026-02-01', signedAmountCents: -80000 }, // same day inflow + outflow OK
+  ];
+  assert.equal(validateAccountChronologicalBalance(acc, validHistory).valid, true);
+
+  const backdatedNegative = [
+    { accountId: 'acc_1', effectiveDate: '2026-02-02', signedAmountCents: -50000 },
+    { accountId: 'acc_1', effectiveDate: '2026-02-10', signedAmountCents: 100000 },
+  ];
+  const check = validateAccountChronologicalBalance(acc, backdatedNegative);
+  assert.equal(check.valid, false);
+  assert.equal(check.failedDate, '2026-02-02');
 });

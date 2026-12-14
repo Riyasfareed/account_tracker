@@ -1,5 +1,6 @@
-// In-memory auth token holder (never stored in localStorage or sessionStorage)
+// In-memory auth token holder (paired with HttpOnly SameSite=Lax session cookie for refresh persistence)
 let authTokenMemory: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setApiAuthToken(token: string | null) {
   authTokenMemory = token;
@@ -7,6 +8,10 @@ export function setApiAuthToken(token: string | null) {
 
 export function getApiAuthToken(): string | null {
   return authTokenMemory;
+}
+
+export function setOnUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
 }
 
 export function formatLkr(cents: number | undefined | null, includeCurrency = true): string {
@@ -51,7 +56,9 @@ export async function apiRequest<T>(
     idempotencyKey?: string;
   } = {},
 ): Promise<T> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'cfm-web',
+  };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -65,6 +72,7 @@ export async function apiRequest<T>(
   const response = await fetch(`/api${path}`, {
     method: options.method || 'GET',
     headers,
+    credentials: 'same-origin',
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
@@ -85,6 +93,14 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      !path.startsWith('/auth/login') &&
+      !path.startsWith('/auth/me') &&
+      unauthorizedHandler
+    ) {
+      unauthorizedHandler();
+    }
     const message =
       (json && typeof json.error === 'string' && json.error) ||
       `Request failed with status ${response.status}`;
@@ -105,12 +121,17 @@ export async function apiRequest<T>(
 }
 
 export async function downloadAuthenticatedFile(path: string, fallbackFilename: string): Promise<void> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'cfm-web',
+  };
   if (authTokenMemory) {
     headers['Authorization'] = `Bearer ${authTokenMemory}`;
   }
-  const response = await fetch(`/api${path}`, { headers });
+  const response = await fetch(`/api${path}`, { headers, credentials: 'same-origin' });
   if (!response.ok) {
+    if (response.status === 401 && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
     let errMsg = 'Download failed.';
     try {
       const data = (await response.json()) as { error?: string };

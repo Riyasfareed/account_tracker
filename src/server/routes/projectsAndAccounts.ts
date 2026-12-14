@@ -1,25 +1,26 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { store } from '../db/store.ts';
+import { store } from '../db/store.js';
 import {
   computeAccountBalance,
   computeProjectBudget,
   parseLkrToCents,
+  validateAccountChronologicalBalance,
   validateTransactionDate,
-} from '../services/accounting.ts';
+} from '../services/accounting.js';
 import {
   canAccessProject,
   canViewProjectFinances,
-} from '../services/rbac.ts';
-import { generateId, generateReferenceNumber } from '../services/security.ts';
-import { writeAuditLog } from '../services/bootstrap.ts';
+} from '../services/rbac.js';
+import { generateId, generateReferenceNumber } from '../services/security.js';
+import { writeAuditLog } from '../services/bootstrap.js';
 import {
   requireAdminOrAbove,
   requireAuth,
   requireSuperAdmin,
   type AuthenticatedRequest,
-} from '../middleware/auth.ts';
-import type { FinancialAccountRecord, ProjectRecord } from '../../shared/types.ts';
+} from '../middleware/auth.js';
+import type { FinancialAccountRecord, ProjectRecord } from '../../shared/types.js';
 
 export const projectsAndAccountsRouter = Router();
 
@@ -370,6 +371,11 @@ projectsAndAccountsRouter.patch('/projects/:id', requireAuth, requireSuperAdmin,
       }
       patch.endDate = parsed.data.endDate;
     }
+    const effectiveStart = patch.startDate ?? existing.startDate;
+    const effectiveEnd = patch.endDate !== undefined ? patch.endDate : existing.endDate;
+    if (effectiveEnd && effectiveEnd < effectiveStart) {
+      return res.status(400).json({ error: 'End date cannot be earlier than start date.' });
+    }
     if (parsed.data.status !== undefined) patch.status = parsed.data.status;
     if (parsed.data.plannedBudget !== undefined) {
       try {
@@ -645,27 +651,40 @@ projectsAndAccountsRouter.post(
         if (!account || account.projectId !== projectId) {
           return { error: 'Account not found.', status: 404 };
         }
-        const entries = await store.findAll('ledger_entries', (l) => l.accountId === accountId);
-        const bal = computeAccountBalance(account, entries);
-        if (bal.availableBalanceCents + signedAmountCents < 0) {
+        if (parsed.data.effectiveDate < account.openingDate) {
           return {
-            error: 'Adjustment would cause the account balance to become negative.',
+            error: `Effective date (${parsed.data.effectiveDate}) cannot be earlier than the account opening date (${account.openingDate}).`,
             status: 400,
           };
         }
-
+        const entries = await store.findWhere(
+          'ledger_entries',
+          { accountId },
+          (l) => l.accountId === accountId,
+        );
+        const now = new Date().toISOString();
         const ref = generateReferenceNumber('ADJ');
-        const entry = await store.insertOne('ledger_entries', {
+        const candidateEntry = {
           id: generateId('led'),
           projectId,
           accountId,
-          movementType: 'ADJUSTMENT',
+          movementType: 'ADJUSTMENT' as const,
           signedAmountCents,
           effectiveDate: parsed.data.effectiveDate,
           description: `${ref}: ${parsed.data.reason}`,
           createdBy: req.authUser!.id,
-          createdAt: new Date().toISOString(),
-        });
+          createdAt: now,
+        };
+        const chrono = validateAccountChronologicalBalance(account, [...entries, candidateEntry]);
+        if (!chrono.valid) {
+          return {
+            error: chrono.error || 'Adjustment would cause the account balance to become negative.',
+            status: 400,
+          };
+        }
+
+        await store.updateById('financial_accounts', accountId, { updatedAt: now });
+        const entry = await store.insertOne('ledger_entries', candidateEntry);
 
         await writeAuditLog({
           projectId,
@@ -701,12 +720,17 @@ projectsAndAccountsRouter.post(
 
 projectsAndAccountsRouter.get('/categories', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
+    const authUser = req.authUser!;
     const projectId = req.query.projectId ? String(req.query.projectId) : null;
+    if (projectId && !canAccessProject(authUser, projectId)) {
+      return res.status(403).json({ error: 'Access denied to this project.' });
+    }
     const type = req.query.type ? String(req.query.type) : null;
     const categories = await store.findAll('transaction_categories', (c) => {
       if (type && c.type !== type) return false;
       if (projectId) return c.projectId === null || c.projectId === projectId;
-      return true;
+      if (authUser.role === 'SUPER_ADMIN') return true;
+      return c.projectId === null || authUser.assignedProjectIds.includes(c.projectId);
     });
     return res.json({ categories });
   } catch (err) {

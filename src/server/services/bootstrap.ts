@@ -1,12 +1,12 @@
-import { store } from '../db/store.ts';
-import { generateId, hashPassword } from './security.ts';
-import { getSriLankaToday } from './accounting.ts';
+import { store } from '../db/store.js';
+import { generateId, hashPassword } from './security.js';
+import { getSriLankaToday } from './accounting.js';
 import type {
   AppSettingsRecord,
   AuditLogRecord,
   TransactionCategoryRecord,
   UserRecord,
-} from '../../shared/types.ts';
+} from '../../shared/types.js';
 
 const DEFAULT_INCOME_CATEGORIES = [
   'Fundraising',
@@ -31,99 +31,112 @@ const DEFAULT_EXPENSE_CATEGORIES = [
 ];
 
 let initialized = false;
+let initPromise: Promise<void> | null = null;
 
 export async function ensureDefaults(): Promise<void> {
   if (initialized) return;
+  if (initPromise) return initPromise;
 
-  const settings = await store.findById('app_settings', 'default');
-  if (!settings) {
-    const now = new Date().toISOString();
-    const defaultSettings: AppSettingsRecord = {
-      id: 'default',
-      organizationName: process.env.ORGANIZATION_NAME?.trim() || 'Lanka Community Trust',
-      organizationSubtitle: 'Community Project Financial Management',
-      defaultCurrency: 'LKR',
-      defaultLanguage: 'en',
-      timezone: 'Asia/Colombo',
-      receiptMaxSizeMb: 4,
-      updatedBy: null,
-      updatedAt: now,
-    };
-    await store.upsertById('app_settings', defaultSettings);
-  }
+  initPromise = (async () => {
+    try {
+      const settings = await store.findById('app_settings', 'default');
+      if (!settings) {
+        const now = new Date().toISOString();
+        const defaultSettings: AppSettingsRecord = {
+          id: 'default',
+          organizationName: process.env.ORGANIZATION_NAME?.trim() || 'Lanka Community Trust',
+          organizationSubtitle: 'Community Project Financial Management',
+          defaultCurrency: 'LKR',
+          defaultLanguage: 'en',
+          timezone: 'Asia/Colombo',
+          receiptMaxSizeMb: 4,
+          updatedBy: null,
+          updatedAt: now,
+        };
+        await store.upsertById('app_settings', defaultSettings);
+      }
 
-  const existingCategories = await store.findAll('transaction_categories');
-  const existingGlobalKeys = new Set(
-    existingCategories
-      .filter((c) => c.projectId === null)
-      .map((c) => `${c.type}:${c.name.trim().toLowerCase()}`),
-  );
-  const now = new Date().toISOString();
-  const missingDefaults: TransactionCategoryRecord[] = [];
-  for (const name of DEFAULT_INCOME_CATEGORIES) {
-    if (!existingGlobalKeys.has(`INCOME:${name.toLowerCase()}`)) {
-      missingDefaults.push({
-        id: generateId('cat'),
-        projectId: null,
-        name,
-        type: 'INCOME',
-        active: true,
-        createdAt: now,
-      });
-    }
-  }
-  for (const name of DEFAULT_EXPENSE_CATEGORIES) {
-    if (!existingGlobalKeys.has(`EXPENSE:${name.toLowerCase()}`)) {
-      missingDefaults.push({
-        id: generateId('cat'),
-        projectId: null,
-        name,
-        type: 'EXPENSE',
-        active: true,
-        createdAt: now,
-      });
-    }
-  }
-  if (missingDefaults.length > 0) {
-    await store.insertMany('transaction_categories', missingDefaults);
-  }
-
-  // Optional environment-configured Super Admin bootstrap (never hardcoded passwords)
-  const envEmail = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
-  const envPass = process.env.BOOTSTRAP_ADMIN_PASSWORD?.trim();
-  if (envEmail && envPass && envPass.length >= 8) {
-    const existingUsers = await store.findAll('users');
-    if (existingUsers.length === 0) {
+      const existingCategories = await store.findAll('transaction_categories');
+      const existingGlobalKeys = new Set(
+        existingCategories
+          .filter((c) => c.projectId === null)
+          .map((c) => `${c.type}:${c.name.trim().toLowerCase()}`),
+      );
       const now = new Date().toISOString();
-      const adminUser: UserRecord = {
-        id: generateId('usr'),
-        name: process.env.BOOTSTRAP_ADMIN_NAME?.trim() || 'Super Administrator',
-        email: envEmail,
-        role: 'SUPER_ADMIN',
-        status: 'ACTIVE',
-        preferredLanguage: 'en',
-        passwordHash: hashPassword(envPass),
-        createdAt: now,
-        updatedAt: now,
-        lastLoginAt: null,
-      };
-      await store.insertOne('users', adminUser);
-      await writeAuditLog({
-        actorUserId: adminUser.id,
-        actorName: adminUser.name,
-        entityType: 'USER',
-        entityId: adminUser.id,
-        action: 'BOOTSTRAP_SUPER_ADMIN',
-        newValues: { email: adminUser.email, role: adminUser.role },
-      });
-    }
-  }
+      const missingDefaults: TransactionCategoryRecord[] = [];
+      for (const name of DEFAULT_INCOME_CATEGORIES) {
+        if (!existingGlobalKeys.has(`INCOME:${name.toLowerCase()}`)) {
+          missingDefaults.push({
+            id: generateId('cat'),
+            projectId: null,
+            name,
+            type: 'INCOME',
+            active: true,
+            createdAt: now,
+          });
+        }
+      }
+      for (const name of DEFAULT_EXPENSE_CATEGORIES) {
+        if (!existingGlobalKeys.has(`EXPENSE:${name.toLowerCase()}`)) {
+          missingDefaults.push({
+            id: generateId('cat'),
+            projectId: null,
+            name,
+            type: 'EXPENSE',
+            active: true,
+            createdAt: now,
+          });
+        }
+      }
+      if (missingDefaults.length > 0) {
+        await store.insertMany('transaction_categories', missingDefaults);
+      }
 
-  initialized = true;
+      // Optional environment-configured Super Admin bootstrap (never hardcoded passwords)
+      const envEmail = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
+      const envPass = process.env.BOOTSTRAP_ADMIN_PASSWORD?.trim();
+      if (envEmail && envPass && envPass.length >= 8) {
+        await store.withLock('bootstrap_super_admin', async () => {
+          const existingUsers = await store.findAll('users');
+          if (existingUsers.length === 0) {
+            const bootNow = new Date().toISOString();
+            const adminUser: UserRecord = {
+              id: generateId('usr'),
+              name: process.env.BOOTSTRAP_ADMIN_NAME?.trim() || 'Super Administrator',
+              email: envEmail,
+              role: 'SUPER_ADMIN',
+              status: 'ACTIVE',
+              preferredLanguage: 'en',
+              passwordHash: hashPassword(envPass),
+              createdAt: bootNow,
+              updatedAt: bootNow,
+              lastLoginAt: null,
+            };
+            await store.insertOne('users', adminUser);
+            await writeAuditLog({
+              actorUserId: adminUser.id,
+              actorName: adminUser.name,
+              entityType: 'USER',
+              entityId: adminUser.id,
+              action: 'BOOTSTRAP_SUPER_ADMIN',
+              newValues: { email: adminUser.email, role: adminUser.role },
+            });
+          }
+        });
+      }
+
+      initialized = true;
+    } finally {
+      initPromise = null;
+    }
+  })();
+
+  return initPromise;
 }
 
 export function resetDefaultsFlag(): void {
   initialized = false;
+  initPromise = null;
 }
 
 export function sanitizeAuditPayload(
