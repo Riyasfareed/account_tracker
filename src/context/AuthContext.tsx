@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiRequest, setApiAuthToken } from '../lib/api';
+import { apiRequest, setApiAuthToken, setOnUnauthorizedHandler } from '../lib/api';
 import { useI18n } from '../i18n/translations';
 import type { Language, ProjectStatus, PublicUser } from '../shared/types';
 
@@ -41,21 +41,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [projects, setProjects] = useState<AccessibleProjectOption[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
 
-  const loadBootstrapInfo = useCallback(async () => {
-    try {
-      const info = await apiRequest<{ organizationName: string }>('/auth/bootstrap-status');
-      if (info.organizationName) setOrganizationName(info.organizationName);
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadBootstrapInfo();
-  }, [loadBootstrapInfo]);
-
   const refreshProjects = useCallback(async () => {
     try {
       const res = await apiRequest<{ projects: AccessibleProjectOption[] }>('/projects');
@@ -68,6 +53,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setProjects([]);
     }
   }, []);
+
+  useEffect(() => {
+    setOnUnauthorizedHandler(() => {
+      setApiAuthToken(null);
+      setUser(null);
+      setProjects([]);
+      setActiveProjectId('');
+    });
+    return () => setOnUnauthorizedHandler(null);
+  }, []);
+
+  const loadBootstrapAndSession = useCallback(async () => {
+    try {
+      const [info, meRes] = await Promise.all([
+        apiRequest<{ organizationName: string }>('/auth/bootstrap-status').catch(() => null),
+        apiRequest<{ user?: PublicUser }>('/auth/me').catch(() => null),
+      ]);
+      if (info?.organizationName) {
+        setOrganizationName(info.organizationName);
+      }
+      if (meRes?.user) {
+        setUser(meRes.user);
+        setLanguage(meRes.user.preferredLanguage || 'en');
+        await refreshProjects();
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [refreshProjects, setLanguage]);
+
+  useEffect(() => {
+    void loadBootstrapAndSession();
+  }, [loadBootstrapAndSession]);
 
   const refreshUser = useCallback(async () => {
     const res = await apiRequest<{ user?: PublicUser }>('/auth/me');
@@ -126,6 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setProjects([]);
     setActiveProjectId('');
+    void apiRequest('/auth/logout', { method: 'POST' }).catch(() => null);
   };
 
   const updateLanguagePreference = async (lang: Language) => {

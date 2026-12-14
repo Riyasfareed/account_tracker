@@ -1,20 +1,20 @@
 import { Router } from 'express';
 import * as XLSX from 'xlsx';
-import { store } from '../db/store.ts';
+import { store } from '../db/store.js';
 import {
   buildProjectSummaryReport,
   centsToNumber,
   computeAccountBalance,
   computeProjectBudget,
   getSriLankaToday,
-} from '../services/accounting.ts';
+} from '../services/accounting.js';
 import {
   canAccessProject,
   canGenerateOrganizationReports,
   canViewAuditLogs,
   canViewProjectFinances,
-} from '../services/rbac.ts';
-import { requireAuth, requireSuperAdmin, type AuthenticatedRequest } from '../middleware/auth.ts';
+} from '../services/rbac.js';
+import { requireAuth, requireSuperAdmin, type AuthenticatedRequest } from '../middleware/auth.js';
 
 export const reportsAndDashboardRouter = Router();
 
@@ -22,16 +22,21 @@ function resolveDateRange(query: Record<string, unknown>): {
   periodStart: string | null;
   periodEnd: string | null;
   periodLabel: string;
+  validationError?: string;
 } {
   const preset = String(query.preset || 'current_month');
   const today = getSriLankaToday();
   const [y, m] = today.split('-').map(Number);
+  const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
 
   switch (preset) {
     case 'today':
       return { periodStart: today, periodEnd: today, periodLabel: `Today (${today})` };
     case 'custom_day': {
       const day = String(query.date || today);
+      if (!isoDateRegex.test(day)) {
+        return { periodStart: null, periodEnd: null, periodLabel: '', validationError: 'Invalid date format (expected YYYY-MM-DD).' };
+      }
       return { periodStart: day, periodEnd: day, periodLabel: day };
     }
     case 'current_month': {
@@ -53,6 +58,12 @@ function resolveDateRange(query: Record<string, unknown>): {
     case 'custom_range': {
       const start = query.startDate ? String(query.startDate) : null;
       const end = query.endDate ? String(query.endDate) : today;
+      if ((start && !isoDateRegex.test(start)) || !isoDateRegex.test(end)) {
+        return { periodStart: null, periodEnd: null, periodLabel: '', validationError: 'Invalid date range format (expected YYYY-MM-DD).' };
+      }
+      if (start && start > end) {
+        return { periodStart: null, periodEnd: null, periodLabel: '', validationError: 'Report start date cannot be after end date.' };
+      }
       return {
         periodStart: start,
         periodEnd: end,
@@ -383,6 +394,9 @@ async function generateAuthorizedProjectReport(
     ]);
 
   const range = resolveDateRange(req.query as Record<string, unknown>);
+  if (range.validationError) {
+    return { status: 400, error: range.validationError };
+  }
   const report = buildProjectSummaryReport({
     organizationName: settings?.organizationName || 'Lanka Community Trust',
     project,
@@ -581,10 +595,15 @@ async function buildOrganizationReport(query: Record<string, unknown>) {
       (s, r) => s + r.financialOverview.openingBalanceAtPeriodStartCents,
       0,
     ),
+    newAccountOpeningsCents: perProject.reduce(
+      (s, r) => s + r.financialOverview.newAccountOpeningsInPeriodCents,
+      0,
+    ),
     ordinaryIncomeCents: perProject.reduce((s, r) => s + r.financialOverview.ordinaryIncomeCents, 0),
     cashDonationsCents: perProject.reduce((s, r) => s + r.financialOverview.cashDonationsCents, 0),
     totalCashIncomeCents: perProject.reduce((s, r) => s + r.financialOverview.totalCashIncomeCents, 0),
     totalExpensesCents: perProject.reduce((s, r) => s + r.financialOverview.totalExpensesCents, 0),
+    adjustmentsCents: perProject.reduce((s, r) => s + r.financialOverview.adjustmentsInPeriodCents, 0),
     closingBalanceCents: perProject.reduce(
       (s, r) => s + r.financialOverview.closingBalanceAtPeriodEndCents,
       0,
@@ -619,10 +638,12 @@ async function buildOrganizationReport(query: Record<string, unknown>) {
       name: r.project.name,
       status: r.project.status,
       openingBalanceCents: r.financialOverview.openingBalanceAtPeriodStartCents,
+      newAccountOpeningsCents: r.financialOverview.newAccountOpeningsInPeriodCents,
       ordinaryIncomeCents: r.financialOverview.ordinaryIncomeCents,
       cashDonationsCents: r.financialOverview.cashDonationsCents,
       totalCashIncomeCents: r.financialOverview.totalCashIncomeCents,
       totalExpensesCents: r.financialOverview.totalExpensesCents,
+      adjustmentsCents: r.financialOverview.adjustmentsInPeriodCents,
       closingBalanceCents: r.financialOverview.closingBalanceAtPeriodEndCents,
       itemDonationEstimatedCents: r.donations.totalItemDonationEstimatedCents,
       lifetimeBudget: r.financialOverview.lifetimeBudget,

@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Plus, ArrowLeftRight } from 'lucide-react';
+import { Plus, ArrowLeftRight, Paperclip, Edit2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n/translations';
 import {
   apiRequest,
   createIdempotencyKey,
+  downloadAuthenticatedFile,
   formatLkr,
   getSriLankaTodayClient,
 } from '../lib/api';
@@ -21,6 +22,7 @@ import {
   type PendingReceiptFile,
 } from '../components/ui/Primitives';
 import type {
+  AttachmentMeta,
   DonorRecord,
   FinancialTransactionRecord,
   ItemDonationRecord,
@@ -34,6 +36,7 @@ interface EnrichedItemDonation extends ItemDonationRecord {
   projectCode: string;
   donorName: string;
   createdByName: string;
+  attachments?: AttachmentMeta[];
 }
 
 export function ItemDonationsListPage() {
@@ -194,7 +197,22 @@ export function ItemDonationsListPage() {
                       <td className="px-4 py-3 whitespace-nowrap">
                         <StatusText status={item.status} />
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-2.5">
+                        {item.attachments && item.attachments.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadAuthenticatedFile(
+                                `/attachments/${item.attachments![0].id}`,
+                                item.attachments![0].originalFilename,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
+                          >
+                            <Paperclip className="w-3.5 h-3.5" />
+                            <span>Receipt</span>
+                          </button>
+                        )}
                         {canVoid && (
                           <button
                             type="button"
@@ -299,6 +317,7 @@ export function ItemDonationFormPage() {
     try {
       const res = await apiRequest<{ itemDonation: ItemDonationRecord }>('/item-donations', {
         method: 'POST',
+        idempotencyKey: createIdempotencyKey(),
         body: {
           projectId,
           donorId: isAnonymous ? null : donorId || null,
@@ -552,6 +571,7 @@ export function DonorsDirectoryPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [editDonorTarget, setEditDonorTarget] = useState<EnrichedDonor | null>(null);
   const [newProjId, setNewProjId] = useState(activeProjectId || projects[0]?.id || '');
   const [name, setName] = useState('');
   const [type, setType] = useState<'INDIVIDUAL' | 'ORGANIZATION'>('INDIVIDUAL');
@@ -584,11 +604,19 @@ export function DonorsDirectoryPage() {
     e.preventDefault();
     setError(null);
     try {
-      await apiRequest('/donors', {
-        method: 'POST',
-        body: { projectId: newProjId || projects[0]?.id, name, type, email, phone, address, notes },
-      });
+      if (editDonorTarget) {
+        await apiRequest(`/donors/${editDonorTarget.id}`, {
+          method: 'PATCH',
+          body: { name, type, email, phone, address, notes },
+        });
+      } else {
+        await apiRequest('/donors', {
+          method: 'POST',
+          body: { projectId: newProjId || projects[0]?.id, name, type, email, phone, address, notes },
+        });
+      }
       setModalOpen(false);
+      setEditDonorTarget(null);
       setName('');
       setEmail('');
       setPhone('');
@@ -596,7 +624,7 @@ export function DonorsDirectoryPage() {
       setNotes('');
       await load();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to create donor.');
+      setError(err instanceof Error ? err.message : 'Failed to save donor.');
     }
   };
 
@@ -613,7 +641,14 @@ export function DonorsDirectoryPage() {
           <button
             type="button"
             onClick={() => {
+              setEditDonorTarget(null);
               setNewProjId(projectId || activeProjectId || projects[0]?.id || '');
+              setName('');
+              setType('INDIVIDUAL');
+              setEmail('');
+              setPhone('');
+              setAddress('');
+              setNotes('');
               setModalOpen(true);
             }}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
@@ -687,7 +722,25 @@ export function DonorsDirectoryPage() {
                     <td className="px-4 py-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
                       {formatLkr(d.totalItemEstimatedCents)} ({d.itemDonationCount})
                     </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <td className="px-4 py-3 text-right whitespace-nowrap space-x-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditDonorTarget(d);
+                          setNewProjId(d.projectId);
+                          setName(d.name);
+                          setType(d.type);
+                          setEmail(d.email || '');
+                          setPhone(d.phone || '');
+                          setAddress(d.address || '');
+                          setNotes(d.notes || '');
+                          setModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-teal-700 hover:underline"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                        <span>{t('common.edit')}</span>
+                      </button>
                       <Link to={`/donors/${d.id}`} className="text-xs font-medium text-teal-700 hover:underline">
                         History
                       </Link>
@@ -700,7 +753,14 @@ export function DonorsDirectoryPage() {
         </div>
       )}
 
-      <ModalDialog open={modalOpen} title="Create Donor Record" onClose={() => setModalOpen(false)}>
+      <ModalDialog
+        open={modalOpen}
+        title={editDonorTarget ? `Edit Donor — ${editDonorTarget.name}` : 'Create Donor Record'}
+        onClose={() => {
+          setModalOpen(false);
+          setEditDonorTarget(null);
+        }}
+      >
         <form onSubmit={handleCreate} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -710,9 +770,10 @@ export function DonorsDirectoryPage() {
               <select
                 id="don-proj"
                 required
+                disabled={Boolean(editDonorTarget)}
                 value={newProjId}
                 onChange={(e) => setNewProjId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-100"
               >
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>

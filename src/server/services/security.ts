@@ -2,10 +2,62 @@ import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
 
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+export const SESSION_COOKIE_NAME = 'cfm_session';
+export const SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours
+
+function isProductionRuntime(): boolean {
+  return (
+    process.env.NODE_ENV !== 'test' &&
+    (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production')
+  );
+}
 
 function getSessionSecret(): string {
   const envSecret = process.env.SESSION_SECRET?.trim();
-  return envSecret && envSecret.length >= 16 ? envSecret : EPHEMERAL_FALLBACK_SECRET;
+  if (envSecret && envSecret.length >= 16) {
+    return envSecret;
+  }
+  if (isProductionRuntime()) {
+    throw new Error(
+      'SESSION_SECRET environment variable (at least 16 characters) is required in production.',
+    );
+  }
+  return EPHEMERAL_FALLBACK_SECRET;
+}
+
+export function parseCookieHeader(cookieHeader?: string): Record<string, string> {
+  if (!cookieHeader) return {};
+  const out: Record<string, string> = {};
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+export function setSessionCookie(res: Response, token: string, ttlSeconds = SESSION_TTL_SECONDS): void {
+  const secure = isProductionRuntime() ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttlSeconds}${secure}`,
+  );
+}
+
+export function clearSessionCookie(res: Response): void {
+  const secure = isProductionRuntime() ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`,
+  );
 }
 
 export function generateId(prefix = ''): string {
@@ -86,6 +138,14 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     const [header, payload, sig] = parts;
+    const decodedHeader = JSON.parse(Buffer.from(header, 'base64url').toString('utf8')) as {
+      alg?: string;
+      typ?: string;
+    };
+    if (decodedHeader.alg !== 'HS256' || decodedHeader.typ !== 'JWT') {
+      return null;
+    }
+
     const expectedSig = crypto
       .createHmac('sha256', getSessionSecret())
       .update(`${header}.${payload}`)
@@ -98,7 +158,7 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
     }
 
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as SessionTokenPayload;
-    if (!decoded.sub || typeof decoded.exp !== 'number') return null;
+    if (!decoded.sub || typeof decoded.exp !== 'number' || typeof decoded.iat !== 'number') return null;
     if (decoded.exp < Math.floor(Date.now() / 1000)) return null;
     return decoded;
   } catch {

@@ -32,6 +32,7 @@ export interface UserRecord {
   status: UserStatus;
   preferredLanguage: Language;
   passwordHash: string;
+  passwordChangedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   lastLoginAt?: string | null;

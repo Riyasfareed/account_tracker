@@ -156,3 +156,7 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Vercel & AI Studio temp artifacts
+.vercel
+.aistudio/

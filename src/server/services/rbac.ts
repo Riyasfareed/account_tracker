@@ -5,7 +5,7 @@ import type {
   ProjectMembershipRecord,
   ProjectRecord,
   UserRecord,
-} from '../../shared/types.ts';
+} from '../../shared/types.js';
 
 export interface AuthContextUser {
   id: string;

@@ -1,14 +1,15 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { store } from '../db/store.ts';
+import { store } from '../db/store.js';
 import {
   calculateItemTotalCents,
   computeAccountBalance,
   computeProjectBudget,
   formatLkr,
   parseLkrToCents,
+  validateAccountChronologicalBalance,
   validateTransactionDate,
-} from '../services/accounting.ts';
+} from '../services/accounting.js';
 import {
   canAccessProject,
   canEditOrVoidTransaction,
@@ -17,20 +18,20 @@ import {
   canViewDonor,
   canViewItemDonation,
   canViewTransaction,
-} from '../services/rbac.ts';
+} from '../services/rbac.js';
 import {
   generateId,
   generateReferenceNumber,
   validateAttachmentUpload,
-} from '../services/security.ts';
-import { writeAuditLog } from '../services/bootstrap.ts';
-import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
+} from '../services/security.js';
+import { writeAuditLog } from '../services/bootstrap.js';
+import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 import type {
   FinancialTransactionRecord,
   ItemDonationRecord,
   LedgerEntryRecord,
   TransferRecord,
-} from '../../shared/types.ts';
+} from '../../shared/types.js';
 
 export const transactionsAndDonationsRouter = Router();
 
@@ -85,13 +86,20 @@ transactionsAndDonationsRouter.get('/transactions', requireAuth, async (req: Aut
     }
 
     const [allTx, projects, accounts, categories, donors, users, attachments] = await Promise.all([
-      store.findAll('financial_transactions'),
+      projectId
+        ? store.findWhere('financial_transactions', { projectId }, (t) => t.projectId === projectId)
+        : store.findAll('financial_transactions'),
       store.findAll('projects'),
       store.findAll('financial_accounts'),
       store.findAll('transaction_categories'),
       store.findAll('donors'),
       store.findAll('users'),
-      store.findAll('attachments'),
+      store.findWhere(
+        'attachments',
+        { entityType: 'TRANSACTION' },
+        (a) => a.entityType === 'TRANSACTION',
+        { dataBase64: 0 },
+      ),
     ]);
 
     const projectMap = new Map(projects.map((p) => [p.id, p]));
@@ -137,6 +145,17 @@ transactionsAndDonationsRouter.get('/transactions', requireAuth, async (req: Aut
       });
 
     const total = filtered.length;
+    let postedIncomeCents = 0;
+    let postedExpenseCents = 0;
+    for (const tx of filtered) {
+      if (tx.status !== 'POSTED') continue;
+      if (tx.type === 'EXPENSE') {
+        postedExpenseCents += tx.amountCents;
+      } else {
+        postedIncomeCents += tx.amountCents;
+      }
+    }
+
     const start = (page - 1) * pageSize;
     const paged = filtered.slice(start, start + pageSize).map((tx) => ({
       ...tx,
@@ -159,6 +178,10 @@ transactionsAndDonationsRouter.get('/transactions', requireAuth, async (req: Aut
 
     return res.json({
       transactions: paged,
+      summary: {
+        postedIncomeCents,
+        postedExpenseCents,
+      },
       pagination: {
         page,
         pageSize,
@@ -241,26 +264,33 @@ transactionsAndDonationsRouter.post('/transactions', requireAuth, async (req: Au
       if (account.status !== 'ACTIVE') {
         return { status: 400, body: { error: 'Selected financial account is inactive.' } };
       }
+      if (data.transactionDate < account.openingDate) {
+        return {
+          status: 400,
+          body: {
+            error: `Transaction date (${data.transactionDate}) cannot be earlier than ${account.name} opening date (${account.openingDate}).`,
+          },
+        };
+      }
+
+      // Validate category for ordinary INCOME / EXPENSE
+      if (data.type !== 'CASH_DONATION' && data.categoryId) {
+        const cat = await store.findById('transaction_categories', data.categoryId);
+        if (
+          !cat ||
+          !cat.active ||
+          cat.type !== data.type ||
+          (cat.projectId !== null && cat.projectId !== project.id)
+        ) {
+          return { status: 400, body: { error: 'Selected category is invalid for this transaction type or project.' } };
+        }
+      }
 
       // Validate donor if Cash Donation & not anonymous
       if (data.type === 'CASH_DONATION' && !data.isAnonymous && data.donorId) {
         const donor = await store.findById('donors', data.donorId);
         if (!donor || donor.projectId !== project.id || !canViewDonor(authUser, donor)) {
           return { status: 400, body: { error: 'Selected donor is invalid for this project.' } };
-        }
-      }
-
-      // Enforce non-negative account balance for EXPENSE
-      if (data.type === 'EXPENSE') {
-        const accountLedger = await store.findAll('ledger_entries', (l) => l.accountId === account.id);
-        const bal = computeAccountBalance(account, accountLedger);
-        if (bal.availableBalanceCents < amountCents) {
-          return {
-            status: 400,
-            body: {
-              error: `Insufficient funds in ${account.name}. Available balance is ${formatLkr(bal.availableBalanceCents)}.`,
-            },
-          };
         }
       }
 
@@ -306,6 +336,30 @@ transactionsAndDonationsRouter.post('/transactions', requireAuth, async (req: Au
         createdAt: now,
       };
 
+      // Enforce chronological non-negative account balance for EXPENSE
+      if (data.type === 'EXPENSE') {
+        const accountLedger = await store.findWhere(
+          'ledger_entries',
+          { accountId: account.id },
+          (l) => l.accountId === account.id,
+        );
+        const bal = computeAccountBalance(account, accountLedger);
+        if (bal.availableBalanceCents < amountCents) {
+          return {
+            status: 400,
+            body: {
+              error: `Insufficient funds in ${account.name}. Available balance is ${formatLkr(bal.availableBalanceCents)}.`,
+            },
+          };
+        }
+        const chrono = validateAccountChronologicalBalance(account, [...accountLedger, ledgerEntry]);
+        if (!chrono.valid) {
+          return { status: 400, body: { error: chrono.error! } };
+        }
+      }
+
+      // Touch account document inside transaction to trigger MongoDB snapshot write-conflict detection on concurrent debits
+      await store.updateById('financial_accounts', account.id, { updatedAt: now });
       await store.insertOne('financial_transactions', tx);
       await store.insertOne('ledger_entries', ledgerEntry);
 
@@ -438,6 +492,10 @@ transactionsAndDonationsRouter.patch('/transactions/:id', requireAuth, async (re
       }
     }
 
+    if (existing.type === 'EXPENSE' && data.payerOrPayee !== undefined && !data.payerOrPayee.trim()) {
+      return res.status(400).json({ error: 'Payee or vendor name is required for expenses.' });
+    }
+
     const nextAccountId = data.accountId ?? existing.accountId;
 
     const outcome = await store.withLock(`prj:${existing.projectId}`, async () => {
@@ -445,11 +503,51 @@ transactionsAndDonationsRouter.patch('/transactions/:id', requireAuth, async (re
       if (!nextAccount || nextAccount.projectId !== existing.projectId || nextAccount.status !== 'ACTIVE') {
         return { status: 400, body: { error: 'Target account is invalid or inactive.' } };
       }
+      if (nextDate < nextAccount.openingDate) {
+        return {
+          status: 400,
+          body: {
+            error: `Transaction date (${nextDate}) cannot be earlier than ${nextAccount.name} opening date (${nextAccount.openingDate}).`,
+          },
+        };
+      }
+
+      if (existing.type !== 'CASH_DONATION' && data.categoryId) {
+        const cat = await store.findById('transaction_categories', data.categoryId);
+        if (
+          !cat ||
+          !cat.active ||
+          cat.type !== existing.type ||
+          (cat.projectId !== null && cat.projectId !== existing.projectId)
+        ) {
+          return { status: 400, body: { error: 'Selected category is invalid for this transaction.' } };
+        }
+      }
+
+      const nextIsAnonymous =
+        existing.type === 'CASH_DONATION'
+          ? (data.isAnonymous ?? existing.isAnonymous ?? false)
+          : false;
+      const nextDonorId =
+        existing.type === 'CASH_DONATION' && !nextIsAnonymous
+          ? (data.donorId !== undefined ? data.donorId : existing.donorId)
+          : null;
+
+      if (existing.type === 'CASH_DONATION' && !nextIsAnonymous && nextDonorId) {
+        const donor = await store.findById('donors', nextDonorId);
+        if (!donor || donor.projectId !== existing.projectId || !canViewDonor(authUser, donor)) {
+          return { status: 400, body: { error: 'Selected donor is invalid for this project.' } };
+        }
+      }
 
       const oldAccount = await store.findById('financial_accounts', existing.accountId);
       if (!oldAccount) return { status: 400, body: { error: 'Original account not found.' } };
 
-      const projectLedger = await store.findAll('ledger_entries', (l) => l.projectId === existing.projectId);
+      const projectLedger = await store.findWhere(
+        'ledger_entries',
+        { projectId: existing.projectId },
+        (l) => l.projectId === existing.projectId,
+      );
       // Find currently active (unreversed) ledger entry for this transaction
       const reversedIds = new Set(
         projectLedger.filter((e) => e.reversalOfEntryId).map((e) => e.reversalOfEntryId!),
@@ -469,35 +567,9 @@ transactionsAndDonationsRouter.patch('/transactions/:id', requireAuth, async (re
       const now = new Date().toISOString();
 
       if (amountOrAccountOrDateChanged && activeLedger) {
-        // Simulate reversal + replacement to guarantee non-negative balances on both old and new accounts
-        const oldSigned = activeLedger.signedAmountCents;
         const newSigned = existing.type === 'EXPENSE' ? -nextAmountCents : nextAmountCents;
 
-        const oldAccBal = computeAccountBalance(oldAccount, projectLedger).availableBalanceCents;
-        if (nextAccountId === existing.accountId) {
-          if (oldAccBal - oldSigned + newSigned < 0) {
-            return {
-              status: 400,
-              body: { error: 'Edit rejected: updated amount would make the account balance negative.' },
-            };
-          }
-        } else {
-          if (oldAccBal - oldSigned < 0) {
-            return {
-              status: 400,
-              body: { error: 'Edit rejected: moving this entry would leave the original account negative.' },
-            };
-          }
-          const nextAccBal = computeAccountBalance(nextAccount, projectLedger).availableBalanceCents;
-          if (nextAccBal + newSigned < 0) {
-            return {
-              status: 400,
-              body: { error: 'Edit rejected: target account has insufficient funds.' },
-            };
-          }
-        }
-
-        // Append immutable reversal + replacement entries
+        // Append immutable reversal + replacement entries and verify chronological balances
         const reversalEntry: LedgerEntryRecord = {
           id: generateId('led'),
           transactionId: existing.id,
@@ -523,6 +595,26 @@ transactionsAndDonationsRouter.patch('/transactions/:id', requireAuth, async (re
           createdBy: authUser.id,
           createdAt: now,
         };
+
+        const simulatedLedger = [...projectLedger, reversalEntry, replacementEntry];
+        const oldCheck = validateAccountChronologicalBalance(oldAccount, simulatedLedger);
+        if (!oldCheck.valid) {
+          return {
+            status: 400,
+            body: { error: `Edit rejected: ${oldCheck.error}` },
+          };
+        }
+        if (nextAccountId !== existing.accountId) {
+          const nextCheck = validateAccountChronologicalBalance(nextAccount, simulatedLedger);
+          if (!nextCheck.valid) {
+            return {
+              status: 400,
+              body: { error: `Edit rejected: ${nextCheck.error}` },
+            };
+          }
+          await store.updateById('financial_accounts', nextAccount.id, { updatedAt: now });
+        }
+        await store.updateById('financial_accounts', oldAccount.id, { updatedAt: now });
         await store.insertMany('ledger_entries', [reversalEntry, replacementEntry]);
       }
 
@@ -662,18 +754,8 @@ transactionsAndDonationsRouter.post('/transactions/:id/void', requireAuth, async
       );
 
       if (activeLedger) {
-        const currentBal = computeAccountBalance(account, accountLedger).availableBalanceCents;
-        const afterVoid = currentBal - activeLedger.signedAmountCents;
-        if (afterVoid < 0) {
-          return {
-            status: 400,
-            body: {
-              error: `Cannot void this ${existing.type.toLowerCase()} because reversing it would cause ${account.name} to go negative.`,
-            },
-          };
-        }
-
-        await store.insertOne('ledger_entries', {
+        const nowVoid = new Date().toISOString();
+        const reversalEntry: LedgerEntryRecord = {
           id: generateId('led'),
           transactionId: existing.id,
           projectId: existing.projectId,
@@ -683,9 +765,21 @@ transactionsAndDonationsRouter.post('/transactions/:id/void', requireAuth, async
           effectiveDate: activeLedger.effectiveDate,
           description: `VOID ${existing.referenceNumber}: ${parsed.data.reason}`,
           createdBy: authUser.id,
-          createdAt: new Date().toISOString(),
+          createdAt: nowVoid,
           reversalOfEntryId: activeLedger.id,
-        });
+        };
+        const chrono = validateAccountChronologicalBalance(account, [...accountLedger, reversalEntry]);
+        if (!chrono.valid) {
+          return {
+            status: 400,
+            body: {
+              error: `Cannot void this ${existing.type.toLowerCase()}: ${chrono.error}`,
+            },
+          };
+        }
+
+        await store.updateById('financial_accounts', account.id, { updatedAt: nowVoid });
+        await store.insertOne('ledger_entries', reversalEntry);
       }
 
       const now = new Date().toISOString();
@@ -732,16 +826,29 @@ transactionsAndDonationsRouter.get('/item-donations', requireAuth, async (req: A
       return res.status(403).json({ error: 'Access denied to this project.' });
     }
 
-    const [items, projects, donors, users] = await Promise.all([
+    const [items, projects, donors, users, attachments] = await Promise.all([
       store.findAll('item_donations'),
       store.findAll('projects'),
       store.findAll('donors'),
       store.findAll('users'),
+      store.findWhere(
+        'attachments',
+        { entityType: 'ITEM_DONATION' },
+        (a) => a.entityType === 'ITEM_DONATION',
+        { dataBase64: 0 },
+      ),
     ]);
 
     const projectMap = new Map(projects.map((p) => [p.id, p]));
     const donorMap = new Map(donors.map((d) => [d.id, d]));
     const userMap = new Map(users.map((u) => [u.id, u]));
+    const attachmentsByItem = new Map<string, Omit<typeof attachments[number], 'dataBase64'>[]>();
+    for (const att of attachments) {
+      const { dataBase64: _removed, ...meta } = att;
+      const list = attachmentsByItem.get(att.entityId) ?? [];
+      list.push(meta);
+      attachmentsByItem.set(att.entityId, list);
+    }
 
     const filtered = items
       .filter((item) => {
@@ -766,6 +873,7 @@ transactionsAndDonationsRouter.get('/item-donations', requireAuth, async (req: A
             ? donorMap.get(item.donorId)?.name ?? 'Unknown'
             : 'Anonymous',
         createdByName: userMap.get(item.createdBy)?.name ?? 'Unknown',
+        attachments: attachmentsByItem.get(item.id) ?? [],
       }));
 
     return res.json({ itemDonations: filtered });
@@ -792,6 +900,10 @@ const createItemDonationSchema = z.object({
 transactionsAndDonationsRouter.post('/item-donations', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const authUser = req.authUser!;
+    const idempotencyKey = req.header('Idempotency-Key') || undefined;
+    const cached = await checkIdempotency(authUser.id, 'POST:/api/item-donations', idempotencyKey);
+    if (cached) return res.status(cached.statusCode).json(cached.responseBody);
+
     const parsed = createItemDonationSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid item donation data.' });
@@ -803,6 +915,13 @@ transactionsAndDonationsRouter.post('/item-donations', requireAuth, async (req: 
     const project = await store.findById('projects', data.projectId);
     if (!project || project.status !== 'ACTIVE') {
       return res.status(400).json({ error: 'Project must be active to record item donations.' });
+    }
+
+    if (!data.isAnonymous && data.donorId) {
+      const donor = await store.findById('donors', data.donorId);
+      if (!donor || donor.projectId !== project.id || !canViewDonor(authUser, donor)) {
+        return res.status(400).json({ error: 'Selected donor is invalid for this project.' });
+      }
     }
 
     const dateCheck = validateTransactionDate(data.donationDate);
@@ -860,7 +979,9 @@ transactionsAndDonationsRouter.post('/item-donations', requireAuth, async (req: 
       },
     });
 
-    return res.status(201).json({ itemDonation: record });
+    const body = { itemDonation: record };
+    await saveIdempotency(authUser.id, 'POST:/api/item-donations', idempotencyKey, 201, body);
+    return res.status(201).json(body);
   } catch (err) {
     console.error('Create item donation error:', err);
     return res.status(500).json({ error: 'Failed to record item donation.' });
@@ -1203,8 +1324,18 @@ transactionsAndDonationsRouter.post('/transfers', requireAuth, async (req: Authe
       if (source.status !== 'ACTIVE' || dest.status !== 'ACTIVE') {
         return { status: 400, body: { error: 'Both accounts must be active.' } };
       }
+      if (data.transferDate < source.openingDate || data.transferDate < dest.openingDate) {
+        return {
+          status: 400,
+          body: { error: 'Transfer date cannot be earlier than the source or destination account opening date.' },
+        };
+      }
 
-      const sourceLedger = await store.findAll('ledger_entries', (l) => l.accountId === source.id);
+      const sourceLedger = await store.findWhere(
+        'ledger_entries',
+        { accountId: source.id },
+        (l) => l.accountId === source.id,
+      );
       const sourceBal = computeAccountBalance(source, sourceLedger);
       if (sourceBal.availableBalanceCents < amountCents) {
         return {
@@ -1258,6 +1389,13 @@ transactionsAndDonationsRouter.post('/transfers', requireAuth, async (req: Authe
         createdAt: now,
       };
 
+      const chrono = validateAccountChronologicalBalance(source, [...sourceLedger, outEntry]);
+      if (!chrono.valid) {
+        return { status: 400, body: { error: chrono.error! } };
+      }
+
+      await store.updateById('financial_accounts', source.id, { updatedAt: now });
+      await store.updateById('financial_accounts', dest.id, { updatedAt: now });
       await store.insertOne('transfers', transfer);
       await store.insertMany('ledger_entries', [outEntry, inEntry]);
 
@@ -1314,17 +1452,11 @@ transactionsAndDonationsRouter.post('/transfers/:id/void', requireAuth, async (r
       const destAcc = await store.findById('financial_accounts', transfer.destinationAccountId);
       if (!destAcc) return { status: 400, body: { error: 'Destination account not found.' } };
 
-      const projLedger = await store.findAll('ledger_entries', (l) => l.projectId === transfer.projectId);
-      const destBal = computeAccountBalance(destAcc, projLedger);
-      if (destBal.availableBalanceCents < transfer.amountCents) {
-        return {
-          status: 400,
-          body: {
-            error: `Cannot reverse transfer: ${destAcc.name} does not have sufficient balance (${formatLkr(destBal.availableBalanceCents)}).`,
-          },
-        };
-      }
-
+      const projLedger = await store.findWhere(
+        'ledger_entries',
+        { projectId: transfer.projectId },
+        (l) => l.projectId === transfer.projectId,
+      );
       const legs = projLedger.filter((l) => l.transferId === transfer.id && l.movementType !== 'REVERSAL');
       const now = new Date().toISOString();
       const reversals: LedgerEntryRecord[] = legs.map((leg) => ({
@@ -1341,6 +1473,18 @@ transactionsAndDonationsRouter.post('/transfers/:id/void', requireAuth, async (r
         reversalOfEntryId: leg.id,
       }));
 
+      const chrono = validateAccountChronologicalBalance(destAcc, [...projLedger, ...reversals]);
+      if (!chrono.valid) {
+        return {
+          status: 400,
+          body: {
+            error: `Cannot reverse transfer: ${chrono.error}`,
+          },
+        };
+      }
+
+      await store.updateById('financial_accounts', transfer.sourceAccountId, { updatedAt: now });
+      await store.updateById('financial_accounts', destAcc.id, { updatedAt: now });
       await store.insertMany('ledger_entries', reversals);
       const updated = await store.updateById('transfers', transfer.id, {
         status: 'VOIDED',
@@ -1413,10 +1557,13 @@ transactionsAndDonationsRouter.post('/attachments', requireAuth, async (req: Aut
       }
     }
 
+    const settings = await store.findById('app_settings', 'default');
+    const maxBytes = (settings?.receiptMaxSizeMb ?? 4) * 1024 * 1024;
     const validated = validateAttachmentUpload({
       originalFilename,
       contentType,
       dataBase64,
+      maxBytes,
     });
     if (!validated.valid || !validated.buffer) {
       return res.status(400).json({ error: validated.error });
@@ -1467,7 +1614,8 @@ transactionsAndDonationsRouter.get('/attachments/:id', requireAuth, async (req: 
 
     const buffer = Buffer.from(att.dataBase64, 'base64');
     res.setHeader('Content-Type', att.contentType);
-    res.setHeader('Content-Disposition', `inline; filename="${att.originalFilename}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${att.originalFilename}"`);
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.send(buffer);
   } catch (err) {

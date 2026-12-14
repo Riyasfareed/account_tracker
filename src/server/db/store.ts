@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import fs from 'fs';
 import path from 'path';
-import { MongoClient, type Db, type Collection, type Document } from 'mongodb';
+import { MongoClient, type ClientSession, type Db, type Collection, type Document } from 'mongodb';
 import type {
   AppSettingsRecord,
   AttachmentRecord,
@@ -19,7 +20,7 @@ import type {
   TransactionRevisionRecord,
   TransferRecord,
   UserRecord,
-} from '../../shared/types.ts';
+} from '../../shared/types.js';
 
 export type CollectionMap = {
   users: UserRecord;
@@ -152,6 +153,14 @@ function getNormalizedMongoUri(): string | undefined {
 class DataStore {
   private memoryState: MemoryDbState | null = null;
   private locks = new Map<string, Promise<void>>();
+  private sessionContext = new AsyncLocalStorage<ClientSession>();
+
+  public isProductionRuntime(): boolean {
+    return (
+      process.env.NODE_ENV !== 'test' &&
+      (Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production')
+    );
+  }
 
   public isMongoConfigured(): boolean {
     const uri = getNormalizedMongoUri();
@@ -164,9 +173,20 @@ class DataStore {
     return 'local-file';
   }
 
-  private async getMongoDb(): Promise<Db> {
+  private ensureStorageReady(): void {
+    if (!this.isMongoConfigured() && this.isProductionRuntime()) {
+      throw new DatabaseConnectionError(
+        'MONGODB_URI is not configured or invalid in production. Set a valid mongodb+srv:// or mongodb:// URI in your Vercel Environment Variables and redeploy.',
+      );
+    }
+  }
+
+  private getActiveSession(): ClientSession | undefined {
+    return this.sessionContext.getStore();
+  }
+
+  private async getMongoClient(): Promise<MongoClient> {
     const uri = getNormalizedMongoUri()!;
-    const dbName = process.env.MONGODB_DB_NAME?.trim() || 'community_finance_manager';
 
     if (!global._cfmMongoClientPromise) {
       const client = new MongoClient(uri, {
@@ -183,23 +203,28 @@ class DataStore {
     }
 
     try {
-      const client = await global._cfmMongoClientPromise;
-      const db = client.db(dbName);
-
-      if (!global._cfmIndexesEnsured) {
-        global._cfmIndexesEnsured = true;
-        await this.ensureMongoIndexes(db).catch((err) => {
-          global._cfmIndexesEnsured = false;
-          console.error('MongoDB index setup warning:', err);
-        });
-      }
-      return db;
+      return await global._cfmMongoClientPromise;
     } catch (err) {
       global._cfmMongoClientPromise = undefined;
       const classified = classifyMongoError(err);
       if (classified) throw classified;
       throw err;
     }
+  }
+
+  private async getMongoDb(): Promise<Db> {
+    const dbName = process.env.MONGODB_DB_NAME?.trim() || 'community_finance_manager';
+    const client = await this.getMongoClient();
+    const db = client.db(dbName);
+
+    if (!global._cfmIndexesEnsured) {
+      global._cfmIndexesEnsured = true;
+      await this.ensureMongoIndexes(db).catch((err) => {
+        global._cfmIndexesEnsured = false;
+        console.error('MongoDB index setup warning:', err);
+      });
+    }
+    return db;
   }
 
   private async ensureMongoIndexes(db: Db): Promise<void> {
@@ -281,10 +306,12 @@ class DataStore {
   }
 
   /**
-   * Serializes concurrent mutations on the same lock key (e.g. accountId or projectId)
-   * to prevent concurrent overdrafts or duplicate financial postings.
+   * Serializes concurrent mutations on the same lock key (and runs inside a MongoDB
+   * multi-document ACID transaction when connected to a MongoDB replica set / Atlas)
+   * to prevent concurrent serverless overdrafts or partial-write ledger drift.
    */
   public async withLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    this.ensureStorageReady();
     const previous = this.locks.get(lockKey) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => {
@@ -295,6 +322,28 @@ class DataStore {
 
     await previous;
     try {
+      if (this.isMongoConfigured() && !this.getActiveSession()) {
+        await this.getMongoDb(); // Ensure indexes exist outside transaction (DDL cannot run inside a Mongo transaction)
+        const client = await this.getMongoClient();
+        const session = client.startSession();
+        try {
+          let txResult!: T;
+          await session.withTransaction(async () => {
+            txResult = await this.sessionContext.run(session, fn);
+          });
+          return txResult;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const code = (err as { code?: number } | null)?.code;
+          // Fallback for standalone local mongod instances without replica set transactions
+          if (code === 20 || /Transaction numbers are only allowed on a replica set/i.test(msg)) {
+            return await fn();
+          }
+          throw err;
+        } finally {
+          await session.endSession();
+        }
+      }
       return await fn();
     } finally {
       release();
@@ -304,25 +353,57 @@ class DataStore {
     }
   }
 
-  public async findAll<K extends CollectionName>(
+  public async findWhere<K extends CollectionName>(
     collection: K,
+    mongoFilter: Document,
     predicate?: (item: CollectionMap[K]) => boolean,
+    projection?: Document,
   ): Promise<CollectionMap[K][]> {
+    this.ensureStorageReady();
     if (this.isMongoConfigured()) {
       const db = await this.getMongoDb();
-      const docs = await db.collection(collection).find({}).toArray();
+      const session = this.getActiveSession();
+      const docs = await db
+        .collection(collection)
+        .find(mongoFilter, { session, projection })
+        .toArray();
       const items = docs.map((d) => this.stripMongoId<CollectionMap[K]>(d));
       return predicate ? items.filter(predicate) : items;
     }
     const state = this.loadLocalState();
-    const list = state[collection].map((item) => structuredClone(item));
+    const list = state[collection].map((item) => {
+      const cloned = structuredClone(item) as Record<string, unknown>;
+      if (projection) {
+        for (const [k, v] of Object.entries(projection)) {
+          if (v === 0) delete cloned[k];
+        }
+      }
+      return cloned as CollectionMap[K];
+    });
     return predicate ? list.filter(predicate) : list;
+  }
+
+  public async findAll<K extends CollectionName>(
+    collection: K,
+    predicate?: (item: CollectionMap[K]) => boolean,
+  ): Promise<CollectionMap[K][]> {
+    return this.findWhere(collection, {}, predicate);
   }
 
   public async findOne<K extends CollectionName>(
     collection: K,
     predicate: (item: CollectionMap[K]) => boolean,
+    mongoFilter: Document = {},
   ): Promise<CollectionMap[K] | null> {
+    if (this.isMongoConfigured() && Object.keys(mongoFilter).length > 0) {
+      this.ensureStorageReady();
+      const db = await this.getMongoDb();
+      const session = this.getActiveSession();
+      const doc = await db.collection(collection).findOne(mongoFilter, { session });
+      if (!doc) return null;
+      const item = this.stripMongoId<CollectionMap[K]>(doc);
+      return predicate(item) ? item : null;
+    }
     const items = await this.findAll(collection, predicate);
     return items[0] ?? null;
   }
@@ -331,9 +412,11 @@ class DataStore {
     collection: K,
     id: string,
   ): Promise<CollectionMap[K] | null> {
+    this.ensureStorageReady();
     if (this.isMongoConfigured()) {
       const db = await this.getMongoDb();
-      const doc = await db.collection(collection).findOne({ id });
+      const session = this.getActiveSession();
+      const doc = await db.collection(collection).findOne({ id }, { session });
       return doc ? this.stripMongoId<CollectionMap[K]>(doc) : null;
     }
     const state = this.loadLocalState();
@@ -345,11 +428,14 @@ class DataStore {
     collection: K,
     record: CollectionMap[K],
   ): Promise<CollectionMap[K]> {
+    this.ensureStorageReady();
     if (this.isMongoConfigured()) {
       const db = await this.getMongoDb();
-      await (db.collection(collection) as Collection<Document>).insertOne({
-        ...(record as unknown as Document),
-      });
+      const session = this.getActiveSession();
+      await (db.collection(collection) as Collection<Document>).insertOne(
+        { ...(record as unknown as Document) },
+        { session },
+      );
       return structuredClone(record);
     }
     const state = this.loadLocalState();
@@ -363,10 +449,13 @@ class DataStore {
     records: CollectionMap[K][],
   ): Promise<void> {
     if (records.length === 0) return;
+    this.ensureStorageReady();
     if (this.isMongoConfigured()) {
       const db = await this.getMongoDb();
+      const session = this.getActiveSession();
       await (db.collection(collection) as Collection<Document>).insertMany(
         records.map((r) => ({ ...(r as unknown as Document) })),
+        { session },
       );
       return;
     }
@@ -382,14 +471,16 @@ class DataStore {
     id: string,
     patch: Partial<CollectionMap[K]>,
   ): Promise<CollectionMap[K] | null> {
+    this.ensureStorageReady();
     if (this.isMongoConfigured()) {
       const db = await this.getMongoDb();
+      const session = this.getActiveSession();
       const result = await db
         .collection(collection)
         .findOneAndUpdate(
           { id },
           { $set: patch as Document },
-          { returnDocument: 'after' },
+          { returnDocument: 'after', session },
         );
       return result ? this.stripMongoId<CollectionMap[K]>(result) : null;
     }
@@ -408,11 +499,17 @@ class DataStore {
     collection: K,
     record: CollectionMap[K],
   ): Promise<CollectionMap[K]> {
+    this.ensureStorageReady();
     if (this.isMongoConfigured()) {
       const db = await this.getMongoDb();
+      const session = this.getActiveSession();
       await db
         .collection(collection)
-        .replaceOne({ id: record.id }, { ...(record as unknown as Document) }, { upsert: true });
+        .replaceOne(
+          { id: record.id },
+          { ...(record as unknown as Document) },
+          { upsert: true, session },
+        );
       return structuredClone(record);
     }
     const state = this.loadLocalState();
@@ -431,16 +528,18 @@ class DataStore {
     predicate: (item: CollectionMap[K]) => boolean,
     mongoFilter?: Document,
   ): Promise<number> {
+    this.ensureStorageReady();
     if (this.isMongoConfigured()) {
       const db = await this.getMongoDb();
+      const session = this.getActiveSession();
       if (mongoFilter) {
-        const res = await db.collection(collection).deleteMany(mongoFilter);
+        const res = await db.collection(collection).deleteMany(mongoFilter, { session });
         return res.deletedCount;
       }
       const all = await this.findAll(collection, predicate);
       if (all.length === 0) return 0;
       const ids = all.map((r) => r.id);
-      const res = await db.collection(collection).deleteMany({ id: { $in: ids } });
+      const res = await db.collection(collection).deleteMany({ id: { $in: ids } }, { session });
       return res.deletedCount;
     }
     const state = this.loadLocalState();
@@ -454,6 +553,7 @@ class DataStore {
   }
 
   public async ping(): Promise<{ ok: boolean; driver: string }> {
+    this.ensureStorageReady();
     if (this.isMongoConfigured()) {
       const db = await this.getMongoDb();
       await db.command({ ping: 1 });

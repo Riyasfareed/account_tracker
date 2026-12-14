@@ -1,10 +1,10 @@
 import express from 'express';
-import { classifyMongoError, DatabaseConnectionError, store } from './db/store.ts';
-import { authAndUsersRouter } from './routes/authAndUsers.ts';
-import { projectsAndAccountsRouter } from './routes/projectsAndAccounts.ts';
-import { transactionsAndDonationsRouter } from './routes/transactionsAndDonations.ts';
-import { reportsAndDashboardRouter } from './routes/reportsAndDashboard.ts';
-import { createRateLimiter } from './services/security.ts';
+import { classifyMongoError, DatabaseConnectionError, store } from './db/store.js';
+import { authAndUsersRouter } from './routes/authAndUsers.js';
+import { projectsAndAccountsRouter } from './routes/projectsAndAccounts.js';
+import { transactionsAndDonationsRouter } from './routes/transactionsAndDonations.js';
+import { reportsAndDashboardRouter } from './routes/reportsAndDashboard.js';
+import { createRateLimiter } from './services/security.js';
 
 export function createApp() {
   const app = express();
@@ -15,6 +15,10 @@ export function createApp() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
@@ -28,8 +32,12 @@ export function createApp() {
     const origin = req.headers.origin;
     if (origin && (allowedOrigins.includes(origin) || origin === process.env.APP_URL)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, Idempotency-Key, X-Requested-With',
+      );
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
     if (req.method === 'OPTIONS') {

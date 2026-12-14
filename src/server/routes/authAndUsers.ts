@@ -1,27 +1,29 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { classifyMongoError, DatabaseConnectionError, store } from '../db/store.ts';
+import { classifyMongoError, DatabaseConnectionError, store } from '../db/store.js';
 import {
+  clearSessionCookie,
   createRateLimiter,
   generateId,
   hashPassword,
   hashToken,
+  setSessionCookie,
   signSessionToken,
   verifyPassword,
-} from '../services/security.ts';
-import { canDeactivateOrDemoteUser } from '../services/rbac.ts';
+} from '../services/security.js';
+import { canDeactivateOrDemoteUser } from '../services/rbac.js';
 import {
   ensureDefaults,
   seedStarterCommunityData,
   writeAuditLog,
-} from '../services/bootstrap.ts';
+} from '../services/bootstrap.js';
 import {
   requireAuth,
   requireSuperAdmin,
   type AuthenticatedRequest,
-} from '../middleware/auth.ts';
-import type { PublicUser, UserRecord } from '../../shared/types.ts';
+} from '../middleware/auth.js';
+import type { PublicUser, UserRecord } from '../../shared/types.js';
 
 const authLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
 
@@ -51,7 +53,7 @@ authAndUsersRouter.get('/auth/bootstrap-status', async (_req, res) => {
     return res.json({
       needsBootstrap: users.length === 0,
       organizationName: settings?.organizationName || 'Lanka Community Trust',
-      emailDeliveryConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
+      emailDeliveryConfigured: false,
     });
   } catch (err) {
     console.error('Bootstrap status error:', err);
@@ -138,6 +140,7 @@ authAndUsersRouter.post('/auth/bootstrap', authLimiter, async (req, res) => {
       });
     }
 
+    setSessionCookie(res, result.token);
     return res.status(201).json({
       token: result.token,
       user: toPublicUser(result.user, []),
@@ -180,6 +183,7 @@ authAndUsersRouter.post('/auth/login', authLimiter, async (req, res) => {
     const updated = (await store.updateById('users', user.id, { lastLoginAt: now })) ?? user;
     const memberships = await store.findAll('project_memberships', (m) => m.userId === user.id);
     const token = signSessionToken(updated.id, updated.role);
+    setSessionCookie(res, token);
 
     return res.json({
       token,
@@ -198,6 +202,11 @@ authAndUsersRouter.post('/auth/login', authLimiter, async (req, res) => {
   }
 });
 
+authAndUsersRouter.post('/auth/logout', (_req, res) => {
+  clearSessionCookie(res);
+  return res.json({ ok: true });
+});
+
 const forgotSchema = z.object({
   email: z.string().trim().email(),
 });
@@ -209,31 +218,13 @@ authAndUsersRouter.post('/auth/forgot-password', authLimiter, async (req, res) =
     if (!parsed.success) {
       return res.status(400).json({ error: 'Please provide a valid email address.' });
     }
-    const email = parsed.data.email.toLowerCase();
-    const user = await store.findOne('users', (u) => u.email.toLowerCase() === email);
-    const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
 
-    if (user && user.status === 'ACTIVE') {
-      const rawToken = crypto.randomBytes(24).toString('hex');
-      const now = new Date();
-      const expiresAt = new Date(now.getTime() + 30 * 60 * 1000).toISOString();
-      await store.insertOne('password_reset_tokens', {
-        id: generateId('prt'),
-        userId: user.id,
-        tokenHash: hashToken(rawToken),
-        expiresAt,
-        usedAt: null,
-        createdAt: now.toISOString(),
-      });
-    }
-
-    // Honest status about email delivery (never falsely claim an email was delivered if SMTP is unconfigured)
+    // Honest status: automated outbound email relay is not bundled; Super Admins issue one-time reset tokens
     return res.json({
       emailSent: false,
-      smtpConfigured,
-      message: smtpConfigured
-        ? 'If an active account matches that email, a password reset link will be dispatched.'
-        : 'Automated email delivery (SMTP) is not configured on this server. Ask a Super Admin to generate a one-time password reset token from User Management.',
+      smtpConfigured: false,
+      message:
+        'Automated email delivery is not enabled on this server. Ask a Super Admin to generate a one-time password reset token from User Management, then paste it in the "Enter Reset Token" tab.',
     });
   } catch (err) {
     console.error('Forgot password error:', err);
@@ -270,9 +261,11 @@ authAndUsersRouter.post('/auth/reset-password', authLimiter, async (req, res) =>
     const now = new Date().toISOString();
     await store.updateById('users', user.id, {
       passwordHash: hashPassword(parsed.data.newPassword),
+      passwordChangedAt: now,
       updatedAt: now,
     });
     await store.updateById('password_reset_tokens', record.id, { usedAt: now });
+    clearSessionCookie(res);
 
     await writeAuditLog({
       actorUserId: user.id,
@@ -310,22 +303,28 @@ authAndUsersRouter.patch('/profile', requireAuth, async (req: AuthenticatedReque
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile data.' });
     }
     const user = req.userRecord!;
-    const patch: Partial<UserRecord> = { updatedAt: new Date().toISOString() };
+    const now = new Date().toISOString();
+    const patch: Partial<UserRecord> = { updatedAt: now };
     if (parsed.data.name !== undefined) patch.name = parsed.data.name;
     if (parsed.data.phone !== undefined) patch.phone = parsed.data.phone;
     if (parsed.data.preferredLanguage !== undefined) {
       patch.preferredLanguage = parsed.data.preferredLanguage;
     }
 
+    let rotatedToken: string | undefined;
     if (parsed.data.newPassword) {
       if (!parsed.data.currentPassword || !verifyPassword(parsed.data.currentPassword, user.passwordHash)) {
         return res.status(400).json({ error: 'Current password is incorrect.' });
       }
       patch.passwordHash = hashPassword(parsed.data.newPassword);
+      patch.passwordChangedAt = now;
+      rotatedToken = signSessionToken(user.id, user.role);
+      setSessionCookie(res, rotatedToken);
     }
 
     const updated = (await store.updateById('users', user.id, patch)) ?? user;
     return res.json({
+      ...(rotatedToken ? { token: rotatedToken } : {}),
       user: toPublicUser(updated, req.authUser!.assignedProjectIds),
     });
   } catch (err) {
@@ -607,6 +606,11 @@ authAndUsersRouter.post('/users/:id/reset-link', requireAuth, requireSuperAdmin,
     if (!target) {
       return res.status(404).json({ error: 'User not found.' });
     }
+    await store.deleteWhere(
+      'password_reset_tokens',
+      (t) => t.userId === target.id && !t.usedAt,
+      { userId: target.id, usedAt: null },
+    );
     const rawToken = crypto.randomBytes(24).toString('hex');
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();

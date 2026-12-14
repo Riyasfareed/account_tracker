@@ -10,7 +10,7 @@ import type {
   ProjectSummaryReport,
   TransactionCategoryRecord,
   UserRecord,
-} from '../../shared/types.ts';
+} from '../../shared/types.js';
 
 /**
  * Pure, exact-integer-cent accounting engine.
@@ -215,6 +215,35 @@ export function computeAccountBalance(
     adjustmentsCents,
     availableBalanceCents,
   };
+}
+
+/**
+ * Verifies that an account's daily running balance never becomes negative at any calendar date
+ * across its entire ledger history (preventing backdated expenses/voids from creating negative historical periods).
+ */
+export function validateAccountChronologicalBalance(
+  account: Pick<FinancialAccountRecord, 'id' | 'name'>,
+  ledgerEntries: Pick<LedgerEntryRecord, 'accountId' | 'effectiveDate' | 'signedAmountCents'>[],
+): { valid: boolean; failedDate?: string; failedBalanceCents?: number; error?: string } {
+  const dailyNet = new Map<string, number>();
+  for (const entry of ledgerEntries) {
+    if (entry.accountId !== account.id) continue;
+    dailyNet.set(entry.effectiveDate, (dailyNet.get(entry.effectiveDate) ?? 0) + entry.signedAmountCents);
+  }
+  const sortedDates = Array.from(dailyNet.keys()).sort((a, b) => a.localeCompare(b));
+  let running = 0;
+  for (const date of sortedDates) {
+    running += dailyNet.get(date) ?? 0;
+    if (running < 0) {
+      return {
+        valid: false,
+        failedDate: date,
+        failedBalanceCents: running,
+        error: `Insufficient funds in ${account.name} on ${date} (projected balance: ${formatLkr(running)}).`,
+      };
+    }
+  }
+  return { valid: true };
 }
 
 /**
